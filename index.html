@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#1a0f08">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="TAP-C">
+<meta name="format-detection" content="telephone=no">
+<meta name="description" content="TAP-C: They Always Poison the Chalice. A two-player card game of poison, bluffing and nerve.">
+<title>TAP-C: They Always Poison the Chalice</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- MENU -->
+  <section id="menu" class="screen show">
+    <div class="menu-inner">
+      <div class="logo-card"><img src="img/back.webp" alt=""></div>
+      <h1 class="title">TAP-C</h1>
+      <p class="subtitle">They Always Poison the Chalice</p>
+      <div class="menu-buttons">
+        <button class="btn gold hide" id="btnContinue">Continue game</button>
+        <button class="btn gold" id="btnSolo">Play the Computer</button>
+        <button class="btn" id="btnFriend">Play a Friend</button>
+        <button class="btn" id="btnRules">How to Play</button>
+        <button class="btn ghost" id="btnSettings">Settings</button>
+      </div>
+      <p class="foot">© 2026 Jacob Cooper · JustForFunGames · <span id="ver"></span></p>
+    </div>
+  </section>
+
+  <!-- FRIEND LOBBY -->
+  <section id="lobby" class="screen">
+    <header class="bar"><button class="icon-btn" data-back aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><h2>Play a Friend</h2><span></span></header>
+    <div class="panel scroll">
+      <label class="field"><span>Your name</span><input id="nameInput" maxlength="12" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Player"></label>
+      <div id="lobbyChoose">
+        <button class="btn gold" id="btnHost">Host a game</button>
+        <div class="or">or join with a code</div>
+        <div class="join-row">
+          <input id="codeInput" class="code-input" maxlength="4" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="ABCD" inputmode="text">
+          <button class="btn" id="btnJoin">Join</button>
+        </div>
+      </div>
+      <div id="lobbyHost" class="hide">
+        <p class="muted center">Your game code</p>
+        <div class="big-code" id="hostCode">····</div>
+        <button class="btn gold" id="btnInvite">Text an invite</button>
+        <button class="btn ghost" id="btnCopy">Copy link</button>
+        <p class="muted center" id="hostStatus">Waiting for your friend…</p>
+        <button class="btn ghost" id="btnCancelHost">Cancel</button>
+      </div>
+      <div id="lobbyJoin" class="hide">
+        <p class="muted center" id="joinStatus">Connecting…</p>
+        <button class="btn ghost" id="btnCancelJoin">Cancel</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- HOW TO PLAY -->
+  <section id="rules" class="screen">
+    <header class="bar"><button class="icon-btn" data-back aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><h2>How to Play</h2><span></span></header>
+    <div class="panel scroll rules">
+      <p class="lead">Five cups sit between you. Take turns spiking them, then let your opponent decide who drinks what. First to run out of health, or to reach 5 poison, loses.</p>
+      <h3>1. Spike the cups</h3>
+      <p>On your turn you draw up to 7 cards, then put one card face down by every cup on your side that's empty. Drag a card to a cup, or tap a card and then tap a cup. Tap a card you just placed to take it back. Press <b>Done</b> when every cup has one.</p>
+      <h3>2. Your opponent picks your fate</h3>
+      <p>They choose 3 of the 5 cups:</p>
+      <ul>
+        <li><b>Swipe a cup toward the player whose turn it is</b>: they drink it.</li>
+        <li><b>Swipe a cup toward yourself</b>: you drink it.</li>
+        <li><b>Tap a cup</b>: it's dumped out (tilted). Nobody drinks it.</li>
+      </ul>
+      <p>The cards in those three cups are revealed and take effect. The other two cups keep their cards for the next turn. Then you swap roles.</p>
+      <h3>The cards</h3>
+      <div class="card-list" id="cardList"></div>
+      <h3>Poison</h3>
+      <p>Poison stacks. At the start of each of your turns you take 1 damage for every poison counter on your tracker. Only an Antidote clears it.</p>
+      <h3>Winning</h3>
+      <p>Your health hits 0, or your poison hits 5: you lose. If both players fall in the same reveal, the player who chose the cups wins.</p>
+      <h3>Good to know</h3>
+      <ul>
+        <li>Your first hand has more than 5 Placebos? It's reshuffled and redrawn for you.</li>
+        <li>Run out of cards and your discards are shuffled back in, but one random card leaves the game.</li>
+        <li>Discards are face up. Tap a discard pile to see what's been played.</li>
+        <li>Press and hold a card in your hand to see it up close.</li>
+      </ul>
+      <p class="center tagline">And remember: they always poison the Chalice.</p>
+    </div>
+  </section>
+
+  <!-- GAME -->
+  <section id="game" class="screen">
+    <div id="board"></div>
+    <button class="icon-btn menu-btn" id="btnPause" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    <div id="status"><div id="statusText"></div><button class="btn gold small hide" id="btnAction"></button></div>
+    <div id="banner"></div>
+  </section>
+
+  <!-- SHEETS / OVERLAYS -->
+  <div id="sheet" class="overlay"><div class="sheet-box scroll"><div id="sheetBody"></div></div></div>
+  <div id="peek" class="overlay"><div class="peek-box"><img id="peekImg" alt=""><p id="peekText"></p></div></div>
+  <div id="toast"></div>
+  <div id="a2hs" class="hide"><div><b>Play full screen:</b> tap <svg viewBox="0 0 24 24" class="share-ico"><path d="M12 15V3M8 7l4-4 4 4M5 11v9h14v-9"/></svg> Share, then <b>Add to Home Screen</b>.</div><button class="icon-btn" id="a2hsClose" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+</div>
+<script src="vendor/peerjs.min.js"></script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
