@@ -1,8 +1,8 @@
 // Offline cache. Bump VERSION with every release so phones pick up the new files.
-const VERSION = 'tapc-v1.1.0';
+const VERSION = 'tapc-v1.3.0';
 const FILES = [
   './', 'index.html', 'manifest.webmanifest', 'css/style.css',
-  'js/main.js', 'js/fx.js', 'js/engine.js', 'js/ai.js', 'js/net.js', 'js/system.js', 'vendor/peerjs.min.js',
+  'js/main.js', 'js/fx.js', 'js/trophies.js', 'js/engine.js', 'js/ai.js', 'js/net.js', 'js/system.js', 'vendor/peerjs.min.js',
   'img/table.jpg', 'img/back.webp', 'img/drop.webp', 'img/health.webp', 'img/clip-health.png', 'img/clip-poison.png',
   'img/cards/acid.webp', 'img/cards/poison.webp', 'img/cards/antidote.webp', 'img/cards/heal.webp', 'img/cards/purify.webp', 'img/cards/placebo.webp',
   'img/cups/martini.webp', 'img/cups/mojito.webp', 'img/cups/chalice.webp', 'img/cups/sake.webp', 'img/cups/wooden.webp',

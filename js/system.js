@@ -3,7 +3,7 @@
 
 const KEY = 'tapc.settings.v1';
 export const Settings = {
-  data: { sound: 0.7, haptics: true, peek: false, name: '', level: 'normal', fast: false, muted: false },
+  data: { sound: 0.7, music: 0.4, haptics: true, peek: false, name: '', fast: false, muted: false, persona: 'barnaby', bestOf: 1, variants: [], timer: 0, tutorialDone: false, players: 2, teams: false },
   load() { try { Object.assign(this.data, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (_) {} return this.data; },
   save() { try { localStorage.setItem(KEY, JSON.stringify(this.data)); } catch (_) {} },
   get(k) { return this.data[k]; },
@@ -18,10 +18,90 @@ export function unlockAudio() {
   }
   if (ac.state === 'suspended') ac.resume();
   master.gain.value = vol();
+  Ambience.start();
 }
 const vol = () => (Settings.get('muted') ? 0 : Settings.get('sound'));
 export function setVolume(v) { Settings.set('sound', v); Settings.set('muted', false); if (master) master.gain.value = vol(); }
-export function setMuted(m) { Settings.set('muted', m); if (master) master.gain.value = vol(); }
+export function setMuted(m) { Settings.set('muted', m); if (master) master.gain.value = vol(); Ambience.level(); }
+
+// ---------- Tavern ambience: plucked strings, fire crackle and room murmur, all generated ----------
+const NOTE = (n) => 220 * Math.pow(2, (n - 57) / 12); // MIDI number -> Hz (A3 = 57)
+// D dorian-ish progression, one chord per bar: Dm, C, Bb, C / Dm, F, C, Dm
+const CHORDS = [[50, 57, 62, 65, 69], [48, 55, 60, 64, 67], [46, 53, 58, 62, 65], [48, 55, 60, 64, 67], [50, 57, 62, 65, 69], [41, 53, 57, 60, 65], [48, 55, 60, 64, 67], [50, 57, 62, 65, 69]];
+const plucks = new Map();
+function pluckBuf(n) { // Karplus-Strong string, cached per note
+  if (plucks.has(n)) return plucks.get(n);
+  const sr = ac.sampleRate, dur = 2.6, len = Math.floor(sr * dur);
+  const buf = ac.createBuffer(1, len, sr), d = buf.getChannelData(0);
+  const period = Math.max(2, Math.round(sr / NOTE(n)));
+  const ring = new Float32Array(period);
+  for (let i = 0; i < period; i++) ring[i] = Math.random() * 2 - 1;
+  let idx = 0;
+  for (let i = 0; i < len; i++) {
+    const nx = (idx + 1) % period;
+    const v = (ring[idx] + ring[nx]) * 0.4985;
+    d[i] = ring[idx]; ring[idx] = v; idx = nx;
+  }
+  plucks.set(n, buf);
+  return buf;
+}
+let roomBuf = null;
+function brownNoise() {
+  if (roomBuf) return roomBuf;
+  const len = ac.sampleRate * 4, buf = ac.createBuffer(1, len, ac.sampleRate), d = buf.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < len; i++) { last = (last + 0.02 * (Math.random() * 2 - 1)) / 1.02; d[i] = last * 3.2; }
+  return (roomBuf = buf);
+}
+export const Ambience = {
+  on: false, bus: null, timer: null, beat: 0, next: 0,
+  level() { if (this.bus) this.bus.gain.setTargetAtTime(Settings.get('muted') ? 0 : Settings.get('music') * 0.55, ac.currentTime, 0.4); },
+  start() {
+    if (!ac || this.on || !Settings.get('music')) { this.level(); return; }
+    this.on = true;
+    this.bus = ac.createGain(); this.bus.gain.value = 0; this.bus.connect(ac.destination);
+    const verb = ac.createDelay(); verb.delayTime.value = 0.23; const fb = ac.createGain(); fb.gain.value = 0.28;
+    const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2200;
+    verb.connect(fb); fb.connect(lp); lp.connect(verb); lp.connect(this.bus);
+    this.dry = ac.createGain(); this.dry.gain.value = 1; this.dry.connect(this.bus); this.dry.connect(verb);
+    // room tone
+    const room = ac.createBufferSource(); room.buffer = brownNoise(); room.loop = true;
+    const rf = ac.createBiquadFilter(); rf.type = 'lowpass'; rf.frequency.value = 380;
+    const rg = ac.createGain(); rg.gain.value = 0.09;
+    room.connect(rf); rf.connect(rg); rg.connect(this.bus); room.start();
+    this.next = ac.currentTime + 0.3; this.beat = 0;
+    this.level();
+    this.timer = setInterval(() => this.tick(), 120);
+  },
+  stop() { if (!this.on) return; clearInterval(this.timer); try { this.bus.disconnect(); } catch (_) {} this.on = false; this.bus = null; },
+  tick() {
+    if (!ac || ac.state !== 'running') return;
+    const beatLen = 0.52;
+    while (this.next < ac.currentTime + 0.4) {
+      const t = this.next, bar = Math.floor(this.beat / 6) % CHORDS.length, b = this.beat % 6, ch = CHORDS[bar];
+      if (b === 0) this.pluck(ch[0] - 12, t, 0.5);
+      if (b === 0 || Math.random() < 0.62) this.pluck(ch[1 + Math.floor(Math.random() * 4)] + (Math.random() < 0.25 ? 12 : 0), t + (Math.random() * 0.03), 0.22 + Math.random() * 0.12);
+      if (Math.random() < 0.5) this.crackle(t + Math.random() * beatLen);
+      this.beat++; this.next += beatLen;
+    }
+  },
+  pluck(n, t, g) {
+    const src = ac.createBufferSource(); src.buffer = pluckBuf(n);
+    const gg = ac.createGain(); gg.gain.value = g;
+    const tone = ac.createBiquadFilter(); tone.type = 'lowpass'; tone.frequency.value = 1800 + Math.random() * 900;
+    src.connect(tone); tone.connect(gg); gg.connect(this.dry); src.start(t);
+  },
+  crackle(t) {
+    const len = Math.floor(ac.sampleRate * 0.02), buf = ac.createBuffer(1, len, ac.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3);
+    const src = ac.createBufferSource(); src.buffer = buf;
+    const f = ac.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 1500 + Math.random() * 3000;
+    const g = ac.createGain(); g.gain.value = 0.05 + Math.random() * 0.12;
+    src.connect(f); f.connect(g); g.connect(this.bus); src.start(t);
+  },
+};
+export function setMusic(v) { Settings.set('music', v); if (v && !Ambience.on) Ambience.start(); Ambience.level(); }
+document.addEventListener('visibilitychange', () => { if (!ac) return; if (document.visibilityState === 'hidden') ac.suspend(); else ac.resume(); });
 
 function noise(dur, { f = 2000, q = 1, type = 'bandpass', gain = 0.4, attack = 0.005, at = 0 } = {}) {
   if (!ac || !vol()) return;
@@ -66,6 +146,10 @@ export const sfx = {
   reveal() { tone(196, 0.5, { type: 'triangle', gain: 0.07, to: 294 }); },
   pop() { tone(880, 0.08, { gain: 0.1, to: 1200 }); },
   cancel() { tone(300, 0.18, { type: 'square', gain: 0.06, to: 120 }); },
+  riffle() { for (let i = 0; i < 14; i++) noise(0.025, { f: 3500 + Math.random() * 1500, q: 1.5, gain: 0.18, at: i * 0.035 }); },
+  deal() { noise(0.06, { f: 2800, q: 0.9, gain: 0.22 }); },
+  trophy() { [784, 988, 1319].forEach((f, i) => tone(f, 0.4, { gain: 0.13, at: i * 0.09, type: 'triangle' })); },
+  tick5() { tone(1000, 0.05, { type: 'square', gain: 0.05 }); },
   error() { tone(180, 0.12, { type: 'square', gain: 0.08 }); },
 };
 
@@ -87,11 +171,15 @@ export function initWakeLock() {
 export function initTouchGuards() {
   ['gesturestart', 'gesturechange', 'gestureend'].forEach(ev => document.addEventListener(ev, e => e.preventDefault(), { passive: false }));
   document.addEventListener('dblclick', e => e.preventDefault(), { passive: false });
-  let last = 0;
+  // A fast second tap on empty background would zoom on older iPhones. Buttons and game pieces are left alone,
+  // so quick taps on different controls always register.
+  let last = 0, lx = 0, ly = 0;
   document.addEventListener('touchend', e => {
-    const now = Date.now();
-    if (now - last < 300 && !e.target.closest('input,textarea')) e.preventDefault();
-    last = now;
+    const now = Date.now(), t = e.changedTouches[0];
+    const x = t ? t.clientX : 0, y = t ? t.clientY : 0;
+    const interactive = e.target.closest('button, input, textarea, select, a, label, .el, .seg, .toggle');
+    if (!interactive && now - last < 300 && Math.hypot(x - lx, y - ly) < 40) e.preventDefault();
+    last = now; lx = x; ly = y;
   }, { passive: false });
   document.addEventListener('touchmove', e => { if (e.touches.length > 1) { e.preventDefault(); return; } if (!e.target.closest('.scroll, input')) e.preventDefault(); }, { passive: false });
   document.addEventListener('contextmenu', e => e.preventDefault());

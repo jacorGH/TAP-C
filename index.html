@@ -22,15 +22,17 @@
   <!-- MENU -->
   <section id="menu" class="screen show">
     <div class="menu-inner">
-      <div class="logo-card"><img src="img/back.webp" alt=""></div>
+      <div class="logo-card"><img class="deckart" src="img/back.webp" alt=""></div>
       <h1 class="title">TAP-C</h1>
       <p class="subtitle">They Always Poison the Chalice</p>
       <p class="stats" id="stats"></p>
       <div class="menu-buttons">
         <button class="btn gold hide" id="btnContinue">Continue game</button>
+        <button class="btn gold hide" id="btnTutorial">New here? Play the tutorial</button>
         <button class="btn gold" id="btnSolo">Play the Computer</button>
         <button class="btn" id="btnFriend">Play a Friend</button>
         <button class="btn" id="btnRules">How to Play</button>
+        <button class="btn" id="btnTrophies">Trophies</button>
         <button class="btn ghost" id="btnSettings">Settings</button>
       </div>
       <p class="foot">© 2026 Jacob Cooper · JustForFunGames · <span id="ver"></span></p>
@@ -56,6 +58,9 @@
         <button class="btn gold" id="btnInvite">Text an invite</button>
         <button class="btn ghost" id="btnCopy">Copy link</button>
         <p class="muted center" id="hostStatus">Waiting for your friend…</p>
+        <button class="btn gold hide" id="btnHostStart">Start the game</button>
+        <div id="hostRules" class="rules-pick"></div>
+        <p class="muted center small">Friends who join after the game starts can watch.</p>
         <button class="btn ghost" id="btnCancelHost">Cancel</button>
       </div>
       <div id="lobbyJoin" class="hide">
@@ -65,10 +70,32 @@
     </div>
   </section>
 
+  <!-- SOLO SETUP -->
+  <section id="setup" class="screen">
+    <header class="bar"><button class="icon-btn" data-back aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><h2>Choose your opponent</h2><span></span></header>
+    <div class="panel scroll">
+      <div id="personaList" class="persona-list"></div>
+      <div id="soloRules" class="rules-pick"></div>
+      <button class="btn gold" id="btnStartSolo">Start</button>
+    </div>
+  </section>
+
+  <!-- TROPHIES -->
+  <section id="trophies" class="screen">
+    <header class="bar"><button class="icon-btn" data-back aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><h2>Trophies</h2><span></span></header>
+    <div class="panel scroll">
+      <p class="muted center" id="trophyCount"></p>
+      <div id="trophyList" class="trophy-list"></div>
+      <h3 class="pick-h">Card backs</h3><div id="backPick" class="cosmetic-pick"></div>
+      <h3 class="pick-h">Tables</h3><div id="tablePick" class="cosmetic-pick"></div>
+    </div>
+  </section>
+
   <!-- HOW TO PLAY -->
   <section id="rules" class="screen">
     <header class="bar"><button class="icon-btn" data-back aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><h2>How to Play</h2><span></span></header>
     <div class="panel scroll rules">
+      <button class="btn gold" id="btnRulesTutorial">Play the tutorial</button>
       <p class="lead">Five cups sit between you. Take turns spiking them, then let your opponent decide who drinks what. First to run out of health, or to reach 5 poison, loses.</p>
       <h3>1. Spike the cups</h3>
       <p>On your turn you draw up to 7 cards, then put one card face down by every cup on your side that's empty. Drag a card to a cup, or tap a card and then tap a cup. Tap a card you just placed to take it back. Press <b>Done</b> when every cup has one.</p>
@@ -82,6 +109,20 @@
       <p>The cards in those three cups are revealed and take effect. The other two cups keep their cards for the next turn. Then you swap roles.</p>
       <h3>The cards</h3>
       <div class="card-list" id="cardList"></div>
+      <h3>3 to 6 players: Tavern Round</h3>
+      <p>There's one cup for every player plus one. The player whose turn it is spikes every cup. The next player adds one card of their own to any cup (the dose), or skips, then hands one cup to every player and dumps the one left over. Everyone drinks every round. Run out of health or reach lethal poison and you're out. The last one standing wins.</p>
+      <h3>2v2 Teams</h3>
+      <p>Four players, partners sit across from each other. Your team wins when both rivals are out. Once per game, on your turn, you can gift your partner a Heal (+2 health).</p>
+      <h3>Abilities</h3>
+      <p>Turn on the Abilities house rule and everyone picks a different character at the start:</p>
+      <ul>
+        <li><b>Alchemist:</b> your Antidotes also heal 1.</li>
+        <li><b>Brute:</b> your Acid deals 3 instead of 2.</li>
+        <li><b>Taster:</b> once per game, while choosing, taste one cup to see its hidden cards.</li>
+        <li><b>Poisoner:</b> your Poison gives 2 poison to the player whose turn it is.</li>
+        <li><b>Monk:</b> your Purify also heals the drinker 1.</li>
+        <li><b>Trickster:</b> once per game, trade the cup you were handed for another player's, right before the reveal.</li>
+      </ul>
       <h3>Poison</h3>
       <p>Poison stacks. At the start of each of your turns you take 1 damage for every poison counter on your tracker. Only an Antidote clears it.</p>
       <h3>Winning</h3>
@@ -107,14 +148,18 @@
     <button class="icon-btn game-btn" id="btnChat" aria-label="Reactions"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H10l-5 4v-4H4z"/></svg></button>
     <button class="icon-btn game-btn" id="btnMute" aria-label="Sound"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path class="wave" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/><path class="xmark" d="M16 9l6 6M22 9l-6 6"/></svg></button>
     <div class="vig" id="vigPoison"></div><div class="vig" id="vigHeart"></div>
-    <div id="status"><div id="statusText"></div><button class="btn gold small hide" id="btnAction"></button></div>
+    <div id="status"><button class="btn small hide" id="btnAlt"></button><div id="statusText"></div><button class="btn gold small hide" id="btnAction"></button></div>
     <div id="banner"></div>
+    <div id="chip" class="hide"></div>
+    <div id="timer" class="hide"></div>
+    <div id="coach" class="hide"><p id="coachText"></p><button class="btn gold small hide" id="coachBtn">Next</button></div>
   </section>
 
   <!-- SHEETS / OVERLAYS -->
   <div id="sheet" class="overlay"><div class="sheet-box scroll"><div id="sheetBody"></div></div></div>
   <div id="peek" class="overlay"><div class="peek-box"><img id="peekImg" alt=""><p id="peekText"></p></div></div>
   <div id="toast"></div>
+  <div id="trophyPop"><svg viewBox="0 0 24 24"><path d="M7 4h10v4a5 5 0 0 1-10 0zM7 6H4a3 3 0 0 0 3 4M17 6h3a3 3 0 0 1-3 4M12 13v4M8 21h8M9 17h6v4H9z"/></svg><div><b id="trophyName"></b><span id="trophyReward"></span></div></div>
   <div id="a2hs" class="hide"><div><b>Play full screen:</b> tap <svg viewBox="0 0 24 24" class="share-ico"><path d="M12 15V3M8 7l4-4 4 4M5 11v9h14v-9"/></svg> Share, then <b>Add to Home Screen</b>.</div><button class="icon-btn" id="a2hsClose" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
 </div>
 <script src="vendor/peerjs.min.js"></script>
