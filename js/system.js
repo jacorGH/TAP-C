@@ -3,7 +3,7 @@
 
 const KEY = 'tapc.settings.v1';
 export const Settings = {
-  data: { sound: 0.7, haptics: true, peek: false, name: '', tips: true },
+  data: { sound: 0.7, haptics: true, peek: false, name: '', level: 'normal', fast: false, muted: false },
   load() { try { Object.assign(this.data, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (_) {} return this.data; },
   save() { try { localStorage.setItem(KEY, JSON.stringify(this.data)); } catch (_) {} },
   get(k) { return this.data[k]; },
@@ -17,12 +17,14 @@ export function unlockAudio() {
     try { ac = new (window.AudioContext || window.webkitAudioContext)(); master = ac.createGain(); master.connect(ac.destination); } catch (_) { return; }
   }
   if (ac.state === 'suspended') ac.resume();
-  master.gain.value = Settings.get('sound');
+  master.gain.value = vol();
 }
-export function setVolume(v) { Settings.set('sound', v); if (master) master.gain.value = v; }
+const vol = () => (Settings.get('muted') ? 0 : Settings.get('sound'));
+export function setVolume(v) { Settings.set('sound', v); Settings.set('muted', false); if (master) master.gain.value = vol(); }
+export function setMuted(m) { Settings.set('muted', m); if (master) master.gain.value = vol(); }
 
 function noise(dur, { f = 2000, q = 1, type = 'bandpass', gain = 0.4, attack = 0.005, at = 0 } = {}) {
-  if (!ac || !Settings.get('sound')) return;
+  if (!ac || !vol()) return;
   const t = ac.currentTime + at;
   const len = Math.max(1, Math.floor(ac.sampleRate * dur));
   const buf = ac.createBuffer(1, len, ac.sampleRate), d = buf.getChannelData(0);
@@ -34,7 +36,7 @@ function noise(dur, { f = 2000, q = 1, type = 'bandpass', gain = 0.4, attack = 0
   return fl;
 }
 function tone(freq, dur, { type = 'sine', gain = 0.25, at = 0, to = null, attack = 0.01 } = {}) {
-  if (!ac || !Settings.get('sound')) return;
+  if (!ac || !vol()) return;
   const t = ac.currentTime + at;
   const o = ac.createOscillator(), g = ac.createGain();
   o.type = type; o.frequency.setValueAtTime(freq, t); if (to) o.frequency.exponentialRampToValueAtTime(to, t + dur);
@@ -59,6 +61,11 @@ export const sfx = {
   turn() { tone(660, 0.12, { gain: 0.12 }); tone(880, 0.16, { gain: 0.12, at: 0.1 }); },
   win() { [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.45, { gain: 0.16, at: i * 0.12, type: 'triangle' })); },
   lose() { [392, 330, 262, 196].forEach((f, i) => tone(f, 0.5, { gain: 0.15, at: i * 0.16, type: 'sawtooth' })); },
+  heart() { tone(70, 0.16, { gain: 0.35, to: 50 }); tone(70, 0.16, { gain: 0.28, to: 50, at: 0.22 }); },
+  splash() { noise(0.35, { f: 1200, q: 0.6, gain: 0.3, attack: 0.01 }); noise(0.2, { f: 3000, gain: 0.15, at: 0.08 }); },
+  reveal() { tone(196, 0.5, { type: 'triangle', gain: 0.07, to: 294 }); },
+  pop() { tone(880, 0.08, { gain: 0.1, to: 1200 }); },
+  cancel() { tone(300, 0.18, { type: 'square', gain: 0.06, to: 120 }); },
   error() { tone(180, 0.12, { type: 'square', gain: 0.08 }); },
 };
 

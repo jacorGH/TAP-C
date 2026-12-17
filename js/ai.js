@@ -32,18 +32,27 @@ function cupValue(s, me, i, drinker, willTick) {
   return ev;
 }
 
-export function aiNextAction(s, me) {
+const NOISE = { easy: 6, normal: 0.8, hard: 0.1 };
+
+export function aiNextAction(s, me, level = 'normal') {
   if (s.phase === 'setting' && s.setter === me) {
     const p = s.seats[me];
     const open = s.cups.map((c, i) => c.slots[me] ? -1 : i).filter(i => i >= 0);
     if (!open.length || !p.hand.length) return { type: 'doneSetting' };
     const cup = open[Math.floor(Math.random() * open.length)];
-    const w = { acid: 3, poison: 3.2, placebo: 2.6, purify: 1.2, heal: p.hp <= 3 ? 2 : 1, antidote: p.poison ? 2.2 : 0.6 };
+    const w = level === 'easy' ? { acid: 1, poison: 1, placebo: 1, purify: 1, heal: 1, antidote: 1 }
+      : { acid: 3, poison: 3.2, placebo: 2.6, purify: 1.2, heal: p.hp <= 3 ? 2 : 1, antidote: p.poison ? 2.2 : 0.6 };
+    if (level === 'hard') { // keep a cure in hand for when it matters, lean harder on poison when the other player is already poisoned
+      const foe = s.seats[1 - me];
+      if (!p.poison) w.antidote = 0.25;
+      if (foe.poison) w.poison += 1.5;
+      if (foe.hp <= 2) w.acid += 2;
+    }
     const t = pick([...new Set(p.hand.map(c => c.t))].map(t => [t, w[t]]));
     return { type: 'place', cup, card: p.hand.find(c => c.t === t).id };
   }
   if (s.phase === 'choosing' && chooserOf(s) === me) {
-    if (!s._aiPlan || s._aiPlan.turn !== s.turn) s._aiPlan = { ...planFate(s, me), turn: s.turn }; // decide once per turn
+    if (!s._aiPlan || s._aiPlan.turn !== s.turn) s._aiPlan = { ...planFate(s, me, NOISE[level] ?? 0.8), turn: s.turn }; // decide once per turn
     const plan = s._aiPlan;
     for (const k of ['drink', 'serve', 'dump']) if (s.choices[k] !== plan[k]) return { type: 'mark', cup: plan[k], what: k };
     return { type: 'pickFate' };
@@ -51,7 +60,7 @@ export function aiNextAction(s, me) {
   return null;
 }
 
-function planFate(s, me) {
+function planFate(s, me, noise) {
   const opp = 1 - me;
   const mine = [], theirs = [];
   for (let i = 0; i < RULES.CUPS; i++) {
@@ -61,7 +70,7 @@ function planFate(s, me) {
   let best = null, bestScore = -1e9;
   for (let d = 0; d < 5; d++) for (let v = 0; v < 5; v++) {
     if (d === v) continue;
-    const score = mine[d] - theirs[v] + (Math.random() - 0.5) * 0.8;
+    const score = mine[d] - theirs[v] + (Math.random() - 0.5) * noise;
     if (score > bestScore) { bestScore = score; best = { drink: d, serve: v }; }
   }
   // Dump the leftover cup I'd least like to be left on the table

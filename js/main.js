@@ -1,9 +1,10 @@
 import { newGame, act as applyAction, makeView, RULES, CUP_NAMES, CARD_TYPES, chooserOf } from './engine.js';
 import { aiNextAction } from './ai.js';
 import { Net, cleanCode } from './net.js';
-import { Settings, sfx, buzz, unlockAudio, setVolume, initWakeLock, initTouchGuards, initServiceWorker, isIOS, isStandalone } from './system.js';
+import { Settings, sfx, buzz, unlockAudio, setVolume, setMuted, initWakeLock, initTouchGuards, initServiceWorker, isIOS, isStandalone } from './system.js';
+import { confetti, shake, flash, FX } from './fx.js';
 
-const VERSION = 'v1.0.0';
+const VERSION = 'v1.1.0';
 const $ = (id) => document.getElementById(id);
 const wait = (ms) => new Promise(r => setTimeout(r, ms));
 const cardImg = (t) => `img/cards/${t}.webp`;
@@ -19,6 +20,18 @@ const CARD_INFO = {
 const CLIP_X = [0.128, 0.268, 0.418, 0.579, 0.720, 0.884]; // 0..5 on the health tracker art
 const AI_NAME = 'Computer';
 const SAVE_KEY = 'tapc.save.v1';
+const STATS_KEY = 'tapc.stats.v1';
+const PHRASES = ['Cheers!', 'Drink up!', 'Hmm… suspicious', 'Nice bluff!', 'Ouch!', 'Good game'];
+const QUIPS = {
+  youHurt: ['Drink up!', 'How does that taste?', 'Bottoms up!', 'Should have dumped that one.'],
+  chaliceYou: ['They always poison the Chalice…'],
+  meHurt: ['Ouch!', 'Well played.', 'Hmm… I deserved that.', 'Bitter.'],
+  meGood: ['Ahh, refreshing.', 'Just what I needed.'],
+  cheers: ['Cheers!', 'Cheers to you too.'],
+  win: ['Good game!', 'Better luck next round.'],
+  lose: ['Well played.', 'I demand a rematch.'],
+};
+const tw = (ms) => wait(ms * (Settings.get('fast') ? 0.55 : 1)); // reveal pacing
 
 // ------------------------------------------------------------------ screens
 let current = 'menu', backTo = 'menu';
@@ -49,6 +62,7 @@ const G = {
   queue: [], busy: false, lastSeq: 0, gid: null,
   sel: null,           // selected hand card id
   net: null, peerName: '', want: [false, false], aiTimer: null, nextTimer: null, epoch: 0,
+  log: [], lastHp: 5, counted: null, lastChat: 0,
 };
 const me = () => (G.view ? G.view.seat : 0);
 const oppName = () => (G.view ? G.view.opp.name : 'Opponent');
@@ -81,7 +95,7 @@ async function pump() {
       const v = G.queue.shift();
       if (v.gid !== G.gid) {
         G.gid = v.gid; G.lastSeq = v.seq > 1 ? v.seq : 0; // resumed or rejoined mid-game: don't replay old events
-        G.want = [false, false];
+        G.want = [false, false]; G.log = []; G.lastHp = 5; $('btnLog').classList.remove('dot');
         if ($('sheet').dataset.kind === 'over') closeSheet();
         resetBoard(); G.view = v; render(true);
       }
@@ -118,11 +132,12 @@ function scheduleAI() {
   const aiSeat = 1;
   const aiTurn = (s.phase === 'setting' && s.setter === aiSeat) || (s.phase === 'choosing' && chooserOf(s) === aiSeat);
   if (!aiTurn) return;
-  const peekA = aiNextAction(s, aiSeat);
+  const lvl = Settings.get('level');
+  const peekA = aiNextAction(s, aiSeat, lvl);
   const delay = !peekA ? 400 : peekA.type === 'place' ? 520 : peekA.type === 'mark' ? 750 : peekA.type === 'pickFate' ? 900 : 450;
   G.aiTimer = setTimeout(() => {
     if (G.state !== s || G.busy) return;
-    const a = aiNextAction(s, aiSeat);
+    const a = aiNextAction(s, aiSeat, lvl);
     if (!a) return;
     if (!applyAction(s, aiSeat, a)) {
       if (a.type === 'place') sfx.place();
@@ -187,7 +202,7 @@ function layout() {
     const aw = right - left;
     let gap = Math.max(5, aw * 0.022);
     let cw = (aw - gap * 4) / 5;
-    let hcW = Math.min(aw * 0.4, 180);
+    let hcW = Math.min(aw * 0.38, 180);
     let hw = Math.min(aw / 4.6, cw * 1.25);
     const lab = 20;
     const V = () => 2 * (hcW * 220 / 328 + lab) + 1.4 * (cw * 0.84 * 1.49) + cw * 1.49 + hw * 1.49;
@@ -226,13 +241,13 @@ function layout() {
     o.cupY = o.tableY + o.sh * 0.7;
     o.statusY = o.cupY + o.ch + o.sh * 0.7 + 4;
     o.handCY = bottom - o.hh / 2 - 4;
-    o.handL = mx; o.handR = right;
+    o.handL = mx; o.handR = right - 52;
     o.oppBarX = left; o.oppBarY = top;
     o.myBarX = left; o.myBarY = bottom - (lab + hcH + 8 + hcH * 0.75);
   }
   o.statusH = statusH;
   // piles sit beside (portrait) or under (landscape) each tracker
-  o.ph = land ? o.hcH * 0.75 : o.hcH;
+  o.ph = land ? o.hcH * 0.75 : o.hcH * 0.82;
   o.pw = o.ph * 0.673;
   return o;
 }
@@ -248,15 +263,15 @@ function barGeom(rel) {
   const tr = { x: x0, y: y0 + L.lab, w: L.hcW, h: L.hcH };
   let deck, disc;
   if (!L.land) {
-    const px = x0 + L.hcW + 12;
+    const px = x0 + L.hcW + 10;
     deck = { x: px, y: tr.y + (L.hcH - L.ph) / 2, w: L.pw, h: L.ph };
-    disc = { x: px + L.pw + 12, y: deck.y, w: L.pw, h: L.ph };
+    disc = { x: px + L.pw + 10, y: deck.y, w: L.pw, h: L.ph };
   } else {
     const py = tr.y + L.hcH + 8;
     deck = { x: x0 + 4, y: py, w: L.pw, h: L.ph };
     disc = { x: x0 + 4 + L.pw + 12, y: py, w: L.pw, h: L.ph };
   }
-  const label = { x: x0, y: y0, w: L.land ? L.hcW : (L.right - x0 - (rel === 'opp' ? 0 : 52)), h: L.lab };
+  const label = { x: x0, y: y0, w: L.land ? L.hcW : (L.right - x0 - (rel === 'opp' ? 0 : 100)), h: L.lab };
   return { tr, deck, disc, label };
 }
 function oppHandAnchor() {
@@ -270,7 +285,7 @@ const board = $('board');
 const els = new Map();   // id -> element
 let BW = 60, BH = 90;     // base card size (scaled by transform)
 
-function resetBoard() { board.innerHTML = ''; els.clear(); G.sel = null; }
+function resetBoard() { board.innerHTML = ''; els.clear(); G.sel = null; board.classList.remove('lost'); $('vigPoison').style.opacity = 0; $('vigHeart').classList.remove('on'); }
 
 function mk(id, cls, html = '') {
   let e = els.get(id);
@@ -283,7 +298,7 @@ function put(e, cx, cy, w, rot = 0, z = 1, extra = '') {
   e.style.transform = `translate(${cx - BW / 2}px, ${cy - BH / 2}px) rotate(${rot}deg) scale(${s})${extra}`;
   e._pos = { cx, cy, w, rot };
 }
-function putRect(e, r, z = 1) { e.style.width = r.w + 'px'; e.style.height = r.h + 'px'; e.style.transform = `translate(${r.x}px, ${r.y}px)`; e.style.zIndex = z; e._rect = r; }
+function putRect(e, r, z = 1) { e.style.width = r.w + 'px'; e.style.height = r.h + 'px'; e.style.left = r.x + 'px'; e.style.top = r.y + 'px'; e.style.transform = 'none'; e.style.zIndex = z; e._rect = r; } // left/top so shake/pulse animations can use transform
 function arrive(e, from) { // start a new element at `from`, then let it glide
   if (!e._new) return;
   e._new = false;
@@ -339,12 +354,7 @@ function render(instant) {
     if (!disc._wired) { disc._wired = true; disc.addEventListener('click', () => showDiscards(rel)); }
   }
 
-  // menu button sits in my bar
-  const pb = $('btnPause');
-  const mb = barGeom('me');
-  if (!L.land) { pb.style.left = (L.right - 44) + 'px'; pb.style.top = (mb.tr.y + (L.hcH - 44) / 2) + 'px'; }
-  else { pb.style.left = (mb.disc.x + L.pw + 14) + 'px'; pb.style.top = (mb.deck.y + (L.ph - 44) / 2) + 'px'; }
-  pb.style.right = 'auto';
+  placeButtons();
 
   // cups + slots
   const iChoose = v.phase === 'choosing' && v.setter !== my;
@@ -431,12 +441,36 @@ function render(instant) {
   renderStatus();
 }
 
+function placeButtons() {
+  const mb = barGeom('me');
+  let pos;
+  if (!L.land) {
+    const y0 = mb.tr.y + (L.hcH - 94) / 2, xB = L.right - 44, xA = xB - 48;
+    pos = { btnChat: [xA, y0], btnLog: [xA, y0 + 50], btnPause: [xB, y0], btnMute: [xB, y0 + 50] };
+  } else {
+    const x = L.right - 44, yb = L.bottom - 44;
+    pos = { btnPause: [x, yb - 150], btnMute: [x, yb - 100], btnLog: [x, yb - 50], btnChat: [x, yb] };
+  }
+  for (const id in pos) { const b = $(id); b.style.left = pos[id][0] + 'px'; b.style.top = pos[id][1] + 'px'; }
+  $('btnMute').classList.toggle('off', !!Settings.get('muted') || !Settings.get('sound'));
+}
+
 function short(n) { n = (n || '').toUpperCase(); return n.length > 8 ? n.slice(0, 7) + '…' : n; }
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
 function setTracker(rel, hp, poison) {
   const tr = els.get('tr-' + rel);
   if (!tr) return;
+  const over = G.view && G.view.phase === 'over';
+  tr.classList.toggle('poisoned', poison > 0);
+  tr.style.setProperty('--pl', poison);
+  tr.classList.toggle('critical', hp > 0 && hp <= 2 && !over);
+  if (rel === 'me') {
+    $('vigPoison').style.opacity = poison > 0 && !over ? Math.min(0.5, 0.08 + poison * 0.08) : 0;
+    $('vigHeart').classList.toggle('on', hp > 0 && hp <= 2 && !over);
+    if (hp <= 2 && hp > 0 && G.lastHp > 2 && !over) sfx.heart();
+    G.lastHp = hp;
+  }
   tr.querySelector('.hp').style.left = CLIP_X[Math.max(0, Math.min(5, RULES.MAX_HP - hp))] * 100 + '%';
   tr.querySelector('.po').style.left = CLIP_X[Math.max(0, Math.min(5, poison))] * 100 + '%';
 }
@@ -445,7 +479,7 @@ function renderStatus() {
   const v = G.view, my = v.seat;
   const st = $('status'), txt = $('statusText'), btn = $('btnAction');
   st.style.top = L.statusY + 'px'; st.style.height = L.statusH + 'px';
-  if (L.land) { st.style.left = (L.left + L.hcW + 12) + 'px'; st.style.right = '0px'; } else { st.style.left = '0px'; st.style.right = '0px'; }
+  if (L.land) { st.style.left = (L.left + L.hcW + 12) + 'px'; st.style.right = '52px'; } else { st.style.left = '0px'; st.style.right = '0px'; }
   btn.classList.add('hide'); btn.classList.remove('pulse');
   const opp = esc(v.opp.name);
   if (v.phase === 'setting' && v.setter === my) {
@@ -593,6 +627,7 @@ function showDiscards(rel) {
   const counts = {}; CARD_TYPES.forEach(t => { counts[t] = 0; }); p.discard.forEach(t => counts[t]++);
   sheet(`<h2>${rel === 'me' ? 'Your' : esc(p.name) + "'s"} discards</h2>
     <div class="discards">${CARD_TYPES.map(t => `<div class="${counts[t] ? '' : 'zero'}"><img src="${cardImg(t)}" alt="">${CARD_INFO[t][0]} ×${counts[t]}</div>`).join('')}</div>
+    <p class="unseen">Not discarded yet: ${CARD_TYPES.map(t => `${CARD_INFO[t][0]} ${Math.max(0, RULES.DECK[t] - counts[t])}`).join(' · ')}</p>
     <p class="muted">${p.deck} in deck · ${p.hand} in hand${p.removed ? ` · ${p.removed} removed from the game` : ''}</p>
     <div class="btns"><button class="btn" data-close>Close</button></div>`).querySelector('[data-close]').onclick = closeSheet;
 }
@@ -628,6 +663,7 @@ async function playEvent(e, v) {
     if (G.view) {
       banner(e.setter === my ? 'Your turn' : `${v.names[e.setter]}'s turn`, e.setter === my ? 'Spike the cups' : 'Get ready to pick your fate');
       sfx.turn();
+      if (G.view.me.hp <= 2) setTimeout(() => sfx.heart(), 400);
       await wait(500);
     }
   } else if (e.kind === 'tick') {
@@ -635,6 +671,11 @@ async function playEvent(e, v) {
     sfx.tick(); buzz(30);
     floatText(r, `−${e.dmg} ♥ poison`, 'pois');
     hurt(r);
+    const c = trackerCenter(r);
+    FX.poison(c.x, c.y); shake(board, 1);
+    if (r === 'me') flash('rgba(150,80,255,.8)', 700);
+    G.log.unshift({ tick: true, who: r === 'me' ? 'You' : v.names[e.seat], dmg: e.dmg });
+    $('btnLog').classList.add('dot');
     const p = r === 'me' ? G.view.me : G.view.opp;
     setTracker(r, e.hp, p.poison);
     await wait(1200);
@@ -647,63 +688,117 @@ async function playEvent(e, v) {
   }
 }
 
+// What each card did in its cup: cancelled cards get crossed out
+function cardFates(types) {
+  const out = types.map(() => false);
+  if (types.includes('purify')) return types.map(t => t !== 'purify');
+  if (types.includes('heal') && types.includes('acid')) types.forEach((t, i) => { if (t === 'heal' || t === 'acid') out[i] = true; });
+  if (types.includes('antidote')) types.forEach((t, i) => { if (t === 'poison') out[i] = true; });
+  return out;
+}
+function resultText(r) {
+  if (r.role === 'dump') return ['Dumped', 'meh'];
+  const fx = r.fx, bits = [];
+  if (fx.purified) return ['Purified', 'meh'];
+  if (fx.hp < 0) bits.push(`−${-fx.hp} ♥`);
+  if (fx.hp > 0) bits.push(`+${fx.hp} ♥`);
+  if (fx.cured) bits.push('Cured');
+  else if (fx.poison > 0) bits.push(`+${fx.poison} ☠`);
+  if (!bits.length) return ['No effect', 'meh'];
+  return [bits.join(' '), fx.hp < 0 ? 'bad' : fx.poison > 0 ? 'pois' : 'good'];
+}
+
 async function playRound(e, v) {
   const my = v.seat, rel = (seat) => (seat === my ? 'me' : 'opp');
   const shown = [];
+  const entry = { turn: v.turn, setter: e.setter === my ? 'You' : v.names[e.setter], rows: [] };
   $('statusText').innerHTML = ''; $('btnAction').classList.add('hide');
-  // flip every card in the three chosen cups
+  const hpNow = { me: G.view.me.hp, opp: G.view.opp.hp }, poNow = { me: G.view.me.poison, opp: G.view.opp.poison };
+
+  // one cup at a time: the setter's cup, the chooser's cup, then the dumped one
   for (const r of e.results) {
-    r.cards.forEach((c) => {
-      if (!c) return;
+    const cup = els.get('cup' + r.cup);
+    const rc = cupRect(r.cup);
+    const cards = r.cards.map((c, owner) => c && { c, owner }).filter(Boolean);
+    cup && cup.classList.add('spot');
+    sfx.reveal();
+    await tw(280);
+    // flip this cup's cards, tagged with who put them there
+    sfx.flip();
+    cards.forEach(({ c, owner }, k) => {
       const el = els.get(c.id) || cardEl(c.id, c.t);
       cardEl(c.id, c.t);
       el.classList.remove('peeked', 'fresh');
-      shown.push({ el, c });
+      el.classList.add('rv', owner === my ? 'own-me' : 'own-opp');
+      if (!el.querySelector('.tag')) { const tg = document.createElement('span'); tg.className = 'tag'; el.appendChild(tg); }
+      el.querySelector('.tag').textContent = owner === my ? 'YOURS' : short(v.names[owner]);
+      setTimeout(() => { el.classList.remove('down'); if (el._pos) put(el, el._pos.cx, el._pos.cy, el._pos.w * 1.08, 0, 6); }, k * 120);
+      shown.push({ el, c, owner });
     });
-  }
-  sfx.flip();
-  shown.forEach(({ el }, k) => setTimeout(() => { el.classList.remove('down'); if (el._pos) put(el, el._pos.cx, el._pos.cy, el._pos.w, 0, 5); }, k * 110));
-  await wait(800);
+    await tw(520);
+    const fates = cardFates(cards.map(x => x.c.t));
+    if (fates.some(Boolean)) {
+      sfx.cancel();
+      cards.forEach(({ c }, k) => { if (fates[k]) els.get(c.id)?.classList.add('x'); });
+      await tw(380);
+    }
+    const [txt, cls] = resultText(r);
+    const row = { role: r.role, cup: CUP_NAMES[r.cup], who: r.seat == null ? null : rel(r.seat) === 'me' ? 'You' : v.names[r.seat], cards: cards.map(({ c, owner }, k) => ({ t: c.t, mine: owner === my, x: fates[k] })), txt, cls };
+    entry.rows.push(row);
 
-  const hpNow = { me: G.view.me.hp, opp: G.view.opp.hp }, poNow = { me: G.view.me.poison, opp: G.view.opp.poison };
-  for (const r of e.results) {
-    const cup = els.get('cup' + r.cup);
     if (r.role === 'dump') {
-      sfx.pour();
-      if (cup) { const rc = cupRect(r.cup); cup.style.transform = `translate(${rc.x}px, ${rc.y}px) rotate(95deg)`; cup.classList.add('gone'); }
-      await wait(600);
+      sfx.pour(); setTimeout(() => sfx.splash(), 250);
+      if (cup) { cup.style.transform = `translate(${rc.x}px, ${rc.y}px) rotate(95deg)`; }
+      FX.splash(rc.x + rc.w * 0.9, rc.y + rc.h * 0.35, r.cup === 2 ? '#8a1e1e' : '#9a5a2a');
+      await tw(650);
+      cup && cup.classList.add('gone');
       continue;
     }
     const who = rel(r.seat);
     const tc = trackerCenter(who);
-    if (cup) { const rc = cupRect(r.cup); const tx = rc.x + (tc.x - (rc.x + rc.w / 2)) * 0.35, ty = rc.y + (tc.y - (rc.y + rc.h / 2)) * 0.35; cup.style.transform = `translate(${tx}px, ${ty}px) scale(.92)`; }
-    await wait(330);
+    if (cup) { const tx = rc.x + (tc.x - (rc.x + rc.w / 2)) * 0.35, ty = rc.y + (tc.y - (rc.y + rc.h / 2)) * 0.35; cup.style.transform = `translate(${tx}px, ${ty}px) scale(.92)`; }
+    await tw(300);
     sfx.gulp();
-    const fx = r.fx;
+    FX.gulp(rc.x + rc.w / 2 + (tc.x - (rc.x + rc.w / 2)) * 0.35, rc.y + (tc.y - (rc.y + rc.h / 2)) * 0.35);
+    await tw(200);
+    const fx = r.fx, isMe = who === 'me';
     const bits = [];
-    if (fx.purified) { bits.push(['Purified', 'meh']); setTimeout(() => sfx.purify(), 200); }
-    else {
-      if (fx.hp < 0) { bits.push([`−${-fx.hp} ♥`, 'bad']); setTimeout(() => sfx.acid(), 200); hurt(who); buzz(40); }
-      if (fx.hp > 0) { bits.push([`+${fx.hp} ♥`, 'good']); setTimeout(() => sfx.heal(), 200); }
-      if (fx.cured) { bits.push(['Cured!', 'good']); setTimeout(() => sfx.cure(), 350); }
-      else if (fx.poison > 0) { bits.push([`+${fx.poison} ☠`, 'pois']); setTimeout(() => sfx.poison(), 300); buzz(25); }
-      if (!bits.length) { const types = r.cards.filter(Boolean).map(c => c.t); bits.push([types.includes('heal') && types.includes('acid') ? 'Cancelled out' : 'No effect', 'meh']); setTimeout(() => sfx.nothing(), 200); }
+    if (fx.purified) {
+      bits.push(['Purified', 'meh']); sfx.purify(); FX.purify(tc.x, tc.y);
+      if (isMe) flash('rgba(200,245,255,.7)', 500);
+    } else {
+      if (fx.hp < 0) {
+        bits.push([`−${-fx.hp} ♥`, 'bad']); sfx.acid(); FX.acid(tc.x, tc.y); hurt(who); buzz(isMe ? 60 : 30);
+        shake(board, isMe ? (fx.hp <= -3 ? 3 : 2) : 1);
+        if (isMe) flash('rgba(255,40,30,.85)', 650);
+      }
+      if (fx.hp > 0) { bits.push([`+${fx.hp} ♥`, 'good']); setTimeout(() => sfx.heal(), 60); FX.heal(tc.x, tc.y); if (isMe && !fx.cured) flash('rgba(90,255,140,.6)', 600); }
+      if (fx.cured) { bits.push(['Cured!', 'good']); setTimeout(() => sfx.cure(), 200); FX.cure(tc.x, tc.y); if (isMe) flash('rgba(255,150,220,.6)', 600); }
+      else if (fx.poison > 0) { bits.push([`+${fx.poison} ☠`, 'pois']); setTimeout(() => sfx.poison(), 150); FX.poison(tc.x, tc.y); buzz(25); if (isMe && fx.hp >= 0) flash('rgba(150,80,255,.8)', 700); }
+      if (!bits.length) {
+        const types = r.cards.filter(Boolean).map(c => c.t);
+        bits.push([types.includes('heal') && types.includes('acid') ? 'Cancelled out' : 'No effect', 'meh']); sfx.nothing(); FX.nothing(tc.x, tc.y);
+      }
     }
-    bits.forEach(([t, c], k) => floatText(who, (who === 'me' ? 'You ' : '') + t, c, 200 + k * 420));
+    bits.forEach(([t, c], k) => floatText(who, (isMe ? 'You ' : '') + t, c, k * 380));
     hpNow[who] += fx.hp; poNow[who] += fx.poison;
-    setTimeout(() => setTracker(who, hpNow[who], poNow[who]), 250);
-    await wait(1000);
+    setTimeout(() => setTracker(who, hpNow[who], poNow[who]), 150);
+    await tw(950);
+    cup && cup.classList.remove('spot');
   }
+  els.forEach((el, id) => { if (id.startsWith('cup')) el.classList.remove('spot'); });
+  G.log.unshift(entry);
+  $('btnLog').classList.add('dot');
   // used cards go to their owners' discard piles
-  await wait(150);
-  shown.forEach(({ el, c }, k) => {
-    const ownerSeat = c.id.startsWith('0-') ? 0 : 1;
-    const d = barGeom(rel(ownerSeat)).disc;
-    setTimeout(() => { put(el, d.x + d.w / 2, d.y + d.h / 2, d.w, 0, 30); el.style.opacity = '0.0'; }, k * 60);
+  await tw(250);
+  shown.forEach(({ el, owner }, k) => {
+    const d = barGeom(rel(owner)).disc;
+    setTimeout(() => { el.classList.remove('rv', 'x'); put(el, d.x + d.w / 2, d.y + d.h / 2, d.w, 0, 30); el.style.opacity = '0.0'; }, k * 60);
   });
   for (const r of e.results) { const cup = els.get('cup' + r.cup); if (cup) { cup.classList.add('gone'); } }
   await wait(550);
   shown.forEach(({ el, c }) => { el.remove(); els.delete(c.id); });
+  aiQuip(e, v);
 }
 
 function gameOver(v) {
@@ -711,6 +806,9 @@ function gameOver(v) {
   const loserName = win ? v.opp.name : 'You';
   const why = v.reason === 'poison' ? (win ? `${esc(loserName)} succumbed to the poison.` : 'The poison got you.') : (win ? `${esc(loserName)} is out of health.` : "You're out of health.");
   win ? sfx.win() : sfx.lose(); buzz(win ? 30 : 60);
+  if (win) { confetti(); } else { board.classList.add('lost'); flash('rgba(120,0,0,.9)', 1200); }
+  if (G.mode === 'ai' && G.counted !== G.gid) { G.counted = G.gid; recordStat(win); }
+  if (G.mode === 'ai') setTimeout(() => say('opp', pickOne(win ? QUIPS.lose : QUIPS.win)), 700);
   const online = G.mode === 'host' || G.mode === 'guest';
   const body = sheet(`<div class="result-big ${win ? '' : 'lose'}">${win ? 'You Win!' : 'You Lose'}</div>
     <p>${why}</p><p class="muted" id="rematchNote"></p>
@@ -735,6 +833,70 @@ function maybeStartRematch() {
   G.state = newGame([myName(), G.peerName || 'Friend']);
   G.state.gid = Math.random().toString(36).slice(2);
   pushState();
+}
+
+// ------------------------------------------------------------------ reactions, ledger, stats
+const pickOne = (a) => a[Math.floor(Math.random() * a.length)];
+
+function say(rel, text) {
+  if (current !== 'game' || !L) return;
+  const b = barGeom(rel).label;
+  const el = document.createElement('div');
+  el.className = 'bubble' + (rel === 'opp' ? ' down' : '');
+  el.textContent = text;
+  el.style.left = (b.x + 4) + 'px';
+  el.style.top = (rel === 'opp' ? b.y + L.lab + L.hcH * 0.55 : b.y - 30) + 'px';
+  $('game').appendChild(el);
+  sfx.pop();
+  setTimeout(() => el.remove(), 2900);
+}
+
+function aiQuip(e, v) {
+  if (G.mode !== 'ai' || Math.random() > 0.45) return;
+  const my = v.seat;
+  const mine = e.results.find(r => r.seat === my), theirs = e.results.find(r => r.seat === 1 - my);
+  const bad = (r) => r && r.fx && (r.fx.hp < 0 || r.fx.poison > 0);
+  let line = null;
+  if (bad(mine)) line = CUP_NAMES[mine.cup] === 'chalice' && mine.fx.poison > 0 ? QUIPS.chaliceYou[0] : pickOne(QUIPS.youHurt);
+  else if (bad(theirs)) line = pickOne(QUIPS.meHurt);
+  else if (theirs && theirs.fx && (theirs.fx.hp > 0 || theirs.fx.cured)) line = pickOne(QUIPS.meGood);
+  if (line) setTimeout(() => say('opp', line), 300);
+}
+
+function openReactions() {
+  const body = sheet(`<h2>Say something</h2><div class="reactions">${PHRASES.map((p, i) => `<button class="btn" data-i="${i}">${p}</button>`).join('')}</div>`, { kind: 'chat' });
+  body.querySelectorAll('[data-i]').forEach(b => b.onclick = () => {
+    closeSheet();
+    const i = +b.dataset.i;
+    if (Date.now() - G.lastChat < 1200) return;
+    G.lastChat = Date.now();
+    say('me', PHRASES[i]);
+    if (G.net) G.net.send({ type: 'chat', i });
+    else if (G.mode === 'ai' && Math.random() < 0.6) {
+      const reply = i === 0 ? pickOne(QUIPS.cheers) : i === 3 ? 'I have no idea what you mean.' : i === 1 ? "After you." : i === 2 ? 'Who, me?' : i === 5 ? 'Good game!' : null;
+      if (reply) setTimeout(() => say('opp', reply), 1100);
+    }
+  });
+}
+function gotChat(m) { if (PHRASES[m.i]) say('opp', PHRASES[m.i]); }
+
+function openLedger() {
+  $('btnLog').classList.remove('dot');
+  const cup = (n) => `<img class="cupi" src="${cupImg(n)}" alt="">`;
+  const card = (c) => `<img class="${c.mine ? 'me' : 'opp'}" src="${cardImg(c.t)}" alt="${c.t}" style="${c.x ? 'filter:grayscale(.9) brightness(.55)' : ''}">`;
+  const html = G.log.length ? G.log.map(en => en.tick
+    ? `<div class="lg-round lg-tick">☠ ${esc(en.who)} took ${en.dmg} poison damage</div>`
+    : `<div class="lg-round"><div class="lg-head">Turn ${en.turn} · ${esc(en.setter)} spiked the cups</div>${en.rows.map(r => `<div class="lg-row">${cup(r.cup)}<div><div class="who">${r.role === 'dump' ? 'Dumped' : esc(r.who) + ' drank'}</div><div class="lg-cards">${r.cards.map(card).join('')}</div></div><div class="lg-res ${r.cls}">${r.role === 'dump' ? '' : r.txt}</div></div>`).join('')}</div>`).join('')
+    : '<p class="muted">Nothing yet. Every reveal shows up here, newest first, with who put each card in each cup.</p>';
+  sheet(`<h2>Ledger</h2><div class="ledger scroll">${html}</div><p class="muted" style="font-size:13px">Blue ring: your card · Red ring: theirs</p><div class="btns"><button class="btn" data-close>Close</button></div>`, { kind: 'log' })
+    .querySelector('[data-close]').onclick = closeSheet;
+}
+
+function getStats() { try { return JSON.parse(localStorage.getItem(STATS_KEY)) || { w: 0, l: 0, streak: 0, best: 0 }; } catch (_) { return { w: 0, l: 0, streak: 0, best: 0 }; } }
+function recordStat(win) {
+  const st = getStats();
+  if (win) { st.w++; st.streak++; st.best = Math.max(st.best, st.streak); } else { st.l++; st.streak = 0; }
+  try { localStorage.setItem(STATS_KEY, JSON.stringify(st)); } catch (_) {}
 }
 
 // ------------------------------------------------------------------ online
@@ -788,7 +950,8 @@ async function hostGame() {
       G.want[1] = true;
       const n = $('rematchNote'); if (n) n.textContent = `${G.peerName} wants a rematch!`;
       maybeStartRematch();
-    } else if (m.type === 'bye') opponentLeft();
+    } else if (m.type === 'chat') gotChat(m);
+    else if (m.type === 'bye') opponentLeft();
   };
 }
 
@@ -805,6 +968,7 @@ async function joinGame(code) {
     if (m.type === 'view') { hideReconnect(); G.peerName = m.v.opp.name; if (current !== 'game') { resetBoard(); show('game'); } enqueue(m.v); }
     else if (m.type === 'err') { toast(m.msg); sfx.error(); }
     else if (m.type === 'rematch') { G.want[0] = true; const n = $('rematchNote'); if (n) n.textContent = `${G.view ? G.view.opp.name : 'Your friend'} wants a rematch!`; }
+    else if (m.type === 'chat') gotChat(m);
     else if (m.type === 'bye') opponentLeft();
   };
   net.onstatus = (s) => {
@@ -869,6 +1033,8 @@ function lobbyReset() {
 function refreshMenu() {
   let saved = null; try { saved = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); } catch (_) {}
   $('btnContinue').classList.toggle('hide', !saved);
+  const st = getStats();
+  $('stats').textContent = st.w + st.l ? `vs Computer: ${st.w} won · ${st.l} lost${st.best > 1 ? ` · best streak ${st.best}` : ''}` : '';
   if (isIOS() && !isStandalone() && !localStorage.getItem('tapc.a2hs')) $('a2hs').classList.remove('hide');
 }
 
@@ -878,11 +1044,15 @@ function openSettings() {
     <div class="setting"><span>Sound</span><input type="range" id="setVol" min="0" max="1" step="0.05" value="${d.sound}"></div>
     <div class="setting"><span>Vibration<small>Android only</small></span><button class="toggle ${d.haptics ? 'on' : ''}" id="setHap" aria-label="Vibration"></button></div>
     <div class="setting"><span>Peek at my cups<small>Mark your face-down cards so you don't have to remember them</small></span><button class="toggle ${d.peek ? 'on' : ''}" id="setPeek" aria-label="Peek"></button></div>
+    <div class="setting"><span>Computer</span><span class="seg" id="setLevel">${['easy', 'normal', 'hard'].map(l => `<button data-v="${l}" class="${d.level === l ? 'on' : ''}">${l[0].toUpperCase() + l.slice(1)}</button>`).join('')}</span></div>
+    <div class="setting"><span>Reveal speed</span><span class="seg" id="setSpeed"><button data-v="0" class="${d.fast ? '' : 'on'}">Normal</button><button data-v="1" class="${d.fast ? 'on' : ''}">Fast</button></span></div>
     <div class="setting"><span>Name</span><input type="text" id="setName" maxlength="12" value="${esc(d.name || '')}" placeholder="Player"></div>
     <p class="muted" style="font-size:13px">TAP-C ${VERSION}</p>
     <div class="btns"><button class="btn gold" id="setDone">Done</button></div>`);
-  body.querySelector('#setVol').oninput = (e) => { unlockAudio(); setVolume(+e.target.value); };
+  body.querySelector('#setVol').oninput = (e) => { unlockAudio(); setVolume(+e.target.value); if (L) placeButtons(); };
   body.querySelector('#setVol').onchange = () => sfx.place();
+  body.querySelectorAll('#setLevel button').forEach(b => b.onclick = () => { Settings.set('level', b.dataset.v); body.querySelectorAll('#setLevel button').forEach(x => x.classList.toggle('on', x === b)); sfx.pick(); });
+  body.querySelectorAll('#setSpeed button').forEach(b => b.onclick = () => { Settings.set('fast', b.dataset.v === '1'); body.querySelectorAll('#setSpeed button').forEach(x => x.classList.toggle('on', x === b)); sfx.pick(); });
   body.querySelector('#setHap').onclick = (e) => { Settings.set('haptics', !Settings.get('haptics')); e.target.classList.toggle('on'); buzz(20); };
   body.querySelector('#setPeek').onclick = (e) => { Settings.set('peek', !Settings.get('peek')); e.target.classList.toggle('on'); render(); };
   body.querySelector('#setName').onchange = (e) => { Settings.set('name', e.target.value.trim().slice(0, 12)); $('nameInput').value = Settings.get('name'); };
@@ -930,6 +1100,9 @@ function boot() {
   $('btnCancelHost').onclick = () => { leaveNet(); G.mode = null; lobbyReset(); };
   $('btnCancelJoin').onclick = () => { leaveNet(); G.mode = null; lobbyReset(); };
   $('btnPause').onclick = () => { clearTimeout(G.aiTimer); openPause(); };
+  $('btnLog').onclick = () => { unlockAudio(); openLedger(); };
+  $('btnChat').onclick = () => { unlockAudio(); openReactions(); };
+  $('btnMute').onclick = () => { unlockAudio(); const off = !(Settings.get('muted') || !Settings.get('sound')); if (!off && !Settings.get('sound')) setVolume(0.7); else setMuted(off); placeButtons(); if (!off) sfx.pop(); };
   $('a2hsClose').onclick = () => { $('a2hs').classList.add('hide'); localStorage.setItem('tapc.a2hs', '1'); };
   document.querySelectorAll('[data-back]').forEach(b => b.onclick = () => {
     if (current === 'lobby') { leaveNet(); G.mode = null; show('menu'); return; }
