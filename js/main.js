@@ -1,13 +1,15 @@
 import { newGame, act as applyAction, makeView, RULES, VARIANTS, ABILITIES, CUP_NAMES, CARD_TYPES, chooserOf, actorOf } from './engine.js';
-import { aiNextAction, PERSONAS } from './ai.js';
+import { aiNextAction, PERSONAS, LEVELS, noteRounds } from './ai.js';
 import { Trophies, TROPHIES, BACKS, TABLES } from './trophies.js';
 import { Net, cleanCode } from './net.js';
 import { Settings, sfx, buzz, unlockAudio, setVolume, setMuted, setMusic, initWakeLock, initTouchGuards, initServiceWorker, isIOS, isStandalone } from './system.js';
 import { confetti, shake, flash, FX } from './fx.js';
 
-const VERSION = 'v1.3.0';
+const VERSION = 'v1.4.0';
 const $ = (id) => document.getElementById(id);
 const wait = (ms) => new Promise(r => setTimeout(r, ms));
+// Custom icons from the sprite in index.html
+const ico = (n, cls = '') => `<svg class="ico ${cls}"><use href="#i-${n}"/></svg>`;
 const cardImg = (t) => `img/cards/${t}.webp`;
 const cupImg = (n) => `img/cups/${n}.webp`;
 const CARD_INFO = {
@@ -20,10 +22,17 @@ const CARD_INFO = {
 };
 const CLIP_X = [0.128, 0.268, 0.418, 0.579, 0.720, 0.884]; // 0..5 on the health tracker art
 const FRIENDS_KEY = 'tapc.friends.v1';
+const HABITS_KEY = 'tapc.habits.v1'; // what Expert computers have learned about how you play
 const TUTORIAL_HAND = ['poison', 'acid', 'heal', 'placebo', 'purify', 'antidote', 'placebo'];
 const SAVE_KEY = 'tapc.save.v1';
 const STATS_KEY = 'tapc.stats.v1';
 const PHRASES = ['Cheers!', 'Drink up!', 'Hmm… suspicious', 'Nice bluff!', 'Ouch!', 'Good game'];
+const LEVEL_NOTES = {
+  easy: 'Relaxed. Makes careless mistakes and ignores what\u2019s been played.',
+  normal: 'A fair game. Plays sensibly with the odd slip.',
+  hard: 'Counts every discard, guards the right cups, rarely slips.',
+  expert: 'Plays like Hard and studies your habits. It remembers them between games.',
+};
 const tw = (ms) => wait(ms * (Settings.get('fast') ? 0.55 : 1) * (G.view && G.view.n > 3 ? 0.72 : 1)); // reveal pacing (quicker at big tables)
 
 // ------------------------------------------------------------------ screens
@@ -83,6 +92,8 @@ function startSolo(saved, opts = {}) {
     saved.personas = [null, ...pids];
     saved.persona = pids[0];
     saved.tutorial = !!opts.tutorial;
+    saved.level = opts.tutorial ? 'easy' : opts.level || Settings.get('level') || 'normal';
+    saved._mem = { seq: 0, by: {}, cup: { 0: loadHabits() } }; // Expert's notes on you, from earlier games
   }
   if (!saved.personas) saved.personas = [null, saved.persona || 'barnaby']; // older saves
   G.persona = PERSONAS[saved.personas[1]] || PERSONAS.barnaby;
@@ -98,6 +109,7 @@ function startSolo(saved, opts = {}) {
 function pushState() {
   const s = G.state;
   if (G.mode === 'host') armTimer(s);
+  if (G.mode === 'ai' && !s.tutorial) noteRounds(s);
   if (G.mode === 'ai') { try { s.phase === 'over' ? localStorage.removeItem(SAVE_KEY) : localStorage.setItem(SAVE_KEY, JSON.stringify(s)); } catch (_) {} }
   if (G.mode === 'host' && G.net) {
     for (const [id, seat] of G.seatOf) G.net.sendTo(id, { type: 'view', v: { ...makeView(s, seat), gid: s.gid } });
@@ -160,11 +172,11 @@ function scheduleAI() {
   const seat = actorOf(s);
   if (seat == null || !G.aiSeats.has(seat)) return;
   const P = personaOf(seat);
-  const peekA = aiNextAction(s, seat, P);
+  const peekA = aiNextAction(s, seat, P, s.level);
   const delay = !peekA ? 400 : peekA.type === 'place' ? 520 : (peekA.type === 'mark' || peekA.type === 'assign') ? 650 : peekA.type === 'pickFate' ? 900 : peekA.type === 'ability' ? 700 : 500;
   G.aiTimer = setTimeout(() => {
     if (G.state !== s || G.busy || actorOf(s) !== seat) return;
-    const a = aiNextAction(s, seat, P);
+    const a = aiNextAction(s, seat, P, s.level);
     if (!a) return;
     if (!applyAction(s, seat, a)) {
       if (a.type === 'place' || a.type === 'dose') sfx.place();
@@ -397,7 +409,7 @@ function render(instant) {
     if (v.phase === 'trick' && v.trickster === seat) return 'thinking…';
     return '';
   };
-  const abilTag = (p) => (p.ability ? `<span class="abil">${ABILITIES[p.ability].name}${p.used[p.ability] ? ' ✓' : ''}</span>` : '');
+  const abilTag = (p) => (p.ability ? `<span class="abil">${ico(p.ability)}${ABILITIES[p.ability].name}${p.used[p.ability] ? ico('check', 'done') : ''}</span>` : '');
   const lethal = (tr) => {
     if (v.rules && v.rules.LETHAL_POISON < 5) {
       let lm = tr.querySelector('.lethal'); if (!lm) { lm = document.createElement('div'); lm.className = 'lethal'; tr.appendChild(lm); }
@@ -562,13 +574,14 @@ function render(instant) {
 function renderChip() {
   const v = G.view, c = $('chip');
   const bits = [];
+  if (G.state && G.aiSeats.size && !G.tut) bits.push((LEVELS[G.state.level] || LEVELS.normal).name);
   if (v.teams) bits.push('Teams');
   if (v.match) bits.push(v.n === 2 ? `Best of ${v.match.bestOf} · ${v.match.wins[v.seat]}–${v.match.wins[1 - v.seat]}` : `Best of ${v.match.bestOf} · Game ${v.match.game}`);
   for (const id of (v.rules && v.rules.variants) || []) bits.push(VARIANTS[id].name);
   if (v.spectator) bits.unshift(`Watching${v.watchers > 1 ? ` · ${v.watchers} watching` : ''}`);
   else if (G.mode === 'host' && G.watchers.size) bits.push(`${G.watchers.size} watching`);
   c.classList.toggle('hide', !bits.length);
-  c.textContent = bits.join(' · ');
+  c.innerHTML = (v.spectator ? ico('eye') : '') + esc(bits.join(' · '));
   // centered in the gap between the opponent's bar and the cups
   const top = topBlockBottom(), gapMid = (top + L.tableY) / 2;
   c.style.top = Math.max(top + 2, gapMid - 11) + 'px';
@@ -648,7 +661,7 @@ function renderStatus() {
     if (G.tasting) txt.innerHTML = '<b>Taster:</b> tap a cup to taste it';
     else if (v.mode === 'classic') {
       const n = ['serve', 'drink', 'dump'].filter(k => v.choices[k] != null).length;
-      txt.innerHTML = n < 3 ? `<b>Pick your fate.</b> Swipe a cup ⬆ to ${esc(v.opp.name)}, ⬇ to you, tap to dump` : `<b>Ready?</b> Swipe or tap to change`;
+      txt.innerHTML = n < 3 ? `<b>Pick your fate.</b> Swipe a cup ${ico('up')} to ${esc(v.opp.name)}, ${ico('down')} to you, tap to dump` : `<b>Ready?</b> Swipe or tap to change`;
     } else {
       const done = tavernComplete(v);
       txt.innerHTML = done ? '<b>Ready?</b> Tap a cup to change who gets it' : '<b>Hand out the cups.</b> Tap a cup to pick who drinks it. One gets dumped.';
@@ -697,7 +710,7 @@ function abilityInfo(seat) {
 function openPick() {
   const v = G.view; if (!v || v.phase !== 'pick' || v.pickQueue[0] !== v.seat || v.spectator) return;
   const taken = new Set(v.players.map(p => p.ability).filter(Boolean));
-  const body = sheet(`<h2>Choose your character</h2><div class="abil-list">${Object.entries(ABILITIES).map(([id, a]) => `<button class="abil-pick ${taken.has(id) ? 'taken' : ''}" data-a="${id}"><img src="${cardImg(a.card)}" alt=""><span><b>${a.name}</b><small>${a.desc}</small>${taken.has(id) ? '<i>Taken</i>' : ''}</span></button>`).join('')}</div>`, { dismiss: false, kind: 'pick' });
+  const body = sheet(`<h2>Choose your character</h2><div class="abil-list">${Object.entries(ABILITIES).map(([id, a]) => `<button class="abil-pick ${taken.has(id) ? 'taken' : ''}" data-a="${id}"><img src="${cardImg(a.card)}" alt="">${ico(id, 'big')}<span><b>${a.name}</b><small>${a.desc}</small>${taken.has(id) ? '<i>Taken</i>' : ''}</span></button>`).join('')}</div>`, { dismiss: false, kind: 'pick' });
   body.querySelectorAll('.abil-pick').forEach(b => b.onclick = () => {
     if (b.classList.contains('taken')) { sfx.error(); return; }
     closeSheet(); if (doAction({ type: 'ability', id: b.dataset.a })) { sfx.trophy(); toast(`You are the ${ABILITIES[b.dataset.a].name}`); }
@@ -871,7 +884,7 @@ function floatText(rel, text, cls, delay = 0) {
   setTimeout(() => {
     const c = trackerCenter(rel);
     const f = document.createElement('div');
-    f.className = 'float ' + cls; f.textContent = text;
+    f.className = 'float ' + cls; f.innerHTML = text;
     f.style.left = c.x + 'px'; f.style.top = (c.y - 14) + 'px';
     board.appendChild(f); setTimeout(() => f.remove(), 1900);
   }, delay);
@@ -911,7 +924,7 @@ async function playEvent(e, v) {
   } else if (e.kind === 'tick') {
     const r = rel(e.seat);
     sfx.tick(); buzz(30);
-    floatText(r, `−${e.dmg} ♥ poison`, 'pois');
+    floatText(r, `−${e.dmg} ${ico('heart')} poison`, 'pois');
     hurt(r);
     const c = trackerCenter(r);
     FX.poison(c.x, c.y); shake(board, 1);
@@ -943,7 +956,7 @@ async function playEvent(e, v) {
   } else if (e.kind === 'gift') {
     const r = relOf(e.to), c = trackerCenter(r);
     FX.heal(c.x, c.y); sfx.heal();
-    floatText(r, `+${e.gained} ♥ gift`, 'good');
+    floatText(r, `+${e.gained} ${ico('heart')} gift`, 'good');
     toast(`${you(e.seat)} gave ${e.to === my && !v.spectator ? 'you' : v.names[e.to]} a Heal`);
     setTracker(r, e.hp, G.view.players[e.to].poison);
     await wait(900);
@@ -972,10 +985,10 @@ function resultText(r) {
   if (r.role === 'dump') return ['Dumped', 'meh'];
   const fx = r.fx, bits = [];
   if (fx.purified) return ['Purified', 'meh'];
-  if (fx.hp < 0) bits.push(`−${-fx.hp} ♥`);
-  if (fx.hp > 0) bits.push(`+${fx.hp} ♥`);
+  if (fx.hp < 0) bits.push(`−${-fx.hp} ${ico('heart')}`);
+  if (fx.hp > 0) bits.push(`+${fx.hp} ${ico('heart')}`);
   if (fx.cured) bits.push('Cured');
-  else if (fx.poison > 0) bits.push(`+${fx.poison} ☠`);
+  else if (fx.poison > 0) bits.push(`+${fx.poison} ${ico('skull')}`);
   if (!bits.length) return ['No effect', 'meh'];
   return [bits.join(' '), fx.hp < 0 ? 'bad' : fx.poison > 0 ? 'pois' : 'good'];
 }
@@ -1047,13 +1060,13 @@ async function playRound(e, v) {
       if (isMe) flash('rgba(200,245,255,.7)', 500);
     } else {
       if (fx.hp < 0) {
-        bits.push([`−${-fx.hp} ♥`, 'bad']); sfx.acid(); FX.acid(tc.x, tc.y); hurt(who); buzz(isMe ? 60 : 30);
+        bits.push([`−${-fx.hp} ${ico('heart')}`, 'bad']); sfx.acid(); FX.acid(tc.x, tc.y); hurt(who); buzz(isMe ? 60 : 30);
         shake(board, isMe ? (fx.hp <= -3 ? 3 : 2) : 1);
         if (isMe) flash('rgba(255,40,30,.85)', 650);
       }
-      if (fx.hp > 0) { bits.push([`+${fx.hp} ♥`, 'good']); setTimeout(() => sfx.heal(), 60); FX.heal(tc.x, tc.y); if (isMe && !fx.cured) flash('rgba(90,255,140,.6)', 600); }
+      if (fx.hp > 0) { bits.push([`+${fx.hp} ${ico('heart')}`, 'good']); setTimeout(() => sfx.heal(), 60); FX.heal(tc.x, tc.y); if (isMe && !fx.cured) flash('rgba(90,255,140,.6)', 600); }
       if (fx.cured) { bits.push(['Cured!', 'good']); setTimeout(() => sfx.cure(), 200); FX.cure(tc.x, tc.y); if (isMe) flash('rgba(255,150,220,.6)', 600); }
-      else if (fx.poison > 0) { bits.push([`+${fx.poison} ☠`, 'pois']); setTimeout(() => sfx.poison(), 150); FX.poison(tc.x, tc.y); buzz(25); if (isMe && fx.hp >= 0) flash('rgba(150,80,255,.8)', 700); }
+      else if (fx.poison > 0) { bits.push([`+${fx.poison} ${ico('skull')}`, 'pois']); setTimeout(() => sfx.poison(), 150); FX.poison(tc.x, tc.y); buzz(25); if (isMe && fx.hp >= 0) flash('rgba(150,80,255,.8)', 700); }
       if (!bits.length) {
         const types = r.cards.filter(Boolean).map(c => c.t);
         bits.push([types.includes('heal') && types.includes('acid') ? 'Cancelled out' : 'No effect', 'meh']); sfx.nothing(); FX.nothing(tc.x, tc.y);
@@ -1063,7 +1076,7 @@ async function playRound(e, v) {
     hpNow[r.seat] += fx.hp; poNow[r.seat] += fx.poison;
     const hpAfter = hpNow[r.seat], poAfter = poNow[r.seat];
     setTimeout(() => setTracker(who, hpAfter, poAfter), 150);
-    const NOTE = { brute: 'Brute! +1 damage', poisoner: 'Poisoner! +1 ☠', monk: 'Monk: +1 ♥', alchemist: 'Alchemist: +1 ♥' };
+    const NOTE = { brute: `${ico('brute')} Brute! +1 damage`, poisoner: `${ico('poisoner')} Poisoner! +1 ${ico('skull')}`, monk: `${ico('monk')} Monk: +1 ${ico('heart')}`, alchemist: `${ico('alchemist')} Alchemist: +1 ${ico('heart')}` };
     (fx.notes || []).forEach((n, k) => floatText(who, NOTE[n], n === 'monk' || n === 'alchemist' ? 'good' : 'pois', 700 + k * 380));
     await tw(950);
     cup && cup.classList.remove('spot');
@@ -1105,11 +1118,12 @@ function gameOver(v) {
   let newTrophies = [];
   if (G.counted !== G.gid) {
     G.counted = G.gid;
-    if (G.mode === 'ai' && !G.tut) recordStat(win);
+    if (G.mode === 'ai' && !G.tut) { recordStat(win); saveHabits(G.state); }
     if (online && !multi) recordFriend(v.opp.name, win);
     if (!G.tut) newTrophies = Trophies.checkGame({
       solo: G.mode === 'ai', online, win, hp: v.me.hp, ...(G.gstat || {}), matchWon, variants: (v.rules && v.rules.variants) || [],
       persona: G.mode === 'ai' && G.state && !multi ? G.state.persona : null,
+      level: G.mode === 'ai' && G.state ? G.state.level : null,
     });
     if (G.tut) finishTutorial();
   }
@@ -1140,7 +1154,7 @@ function nextGameOpts(s) {
     variants: (s.rules && s.rules.variants) || [],
     match: cont ? { bestOf: m.bestOf, wins: m.wins, game: m.game + 1 } : m ? { bestOf: m.bestOf, wins: Array(s.n).fill(0), game: 1 } : null,
     first: s.winner == null ? undefined : s.mode === 'classic' ? 1 - s.winner : (s.winner + 1) % s.n, // the loser (or the next seat) goes first
-    teams: !!s.teams, players: s.n,
+    teams: !!s.teams, players: s.n, level: s.level,
   };
 }
 
@@ -1227,7 +1241,7 @@ function openLedger() {
   const cup = (n) => `<img class="cupi" src="${cupImg(n)}" alt="">`;
   const card = (c) => `<img class="${c.mine ? 'me' : 'opp'}" src="${cardImg(c.t)}" alt="${c.t}" style="${c.x ? 'filter:grayscale(.9) brightness(.55)' : ''}">`;
   const html = G.log.length ? G.log.map(en => en.tick
-    ? `<div class="lg-round lg-tick">☠ ${esc(en.who)} took ${en.dmg} poison damage</div>`
+    ? `<div class="lg-round lg-tick">${ico('skull')} ${esc(en.who)} took ${en.dmg} poison damage</div>`
     : `<div class="lg-round"><div class="lg-head">Turn ${en.turn} · ${esc(en.setter)} spiked the cups</div>${en.rows.map(r => `<div class="lg-row">${cup(r.cup)}<div><div class="who">${r.role === 'dump' ? 'Dumped' : esc(r.who) + ' drank'}</div><div class="lg-cards">${r.cards.map(card).join('')}</div></div><div class="lg-res ${r.cls}">${r.role === 'dump' ? '' : r.txt}</div></div>`).join('')}</div>`).join('')
     : '<p class="muted">Nothing yet. Every reveal shows up here, newest first, with who put each card in each cup.</p>';
   sheet(`<h2>Ledger</h2><div class="ledger scroll">${html}</div><p class="muted" style="font-size:13px">Blue ring: your card · Red ring: theirs</p><div class="btns"><button class="btn" data-close>Close</button></div>`, { kind: 'log' })
@@ -1246,6 +1260,15 @@ function trophyPop(t) {
   $('trophyReward').textContent = Trophies.rewardText(t);
   $('trophyPop').classList.add('show'); sfx.trophy(); buzz(20);
   setTimeout(() => $('trophyPop').classList.remove('show'), 2300);
+}
+function loadHabits() { try { return JSON.parse(localStorage.getItem(HABITS_KEY)) || {}; } catch (_) { return {}; } }
+function saveHabits(s) {
+  if (!s || !s._mem) return;
+  noteRounds(s);
+  const mine = s._mem.cup[0] || {};
+  // keep it recent: halve old counts once a cup has a lot of history
+  for (const k in mine) if (mine[k].n > 80) for (const t in mine[k]) mine[k][t] = Math.round(mine[k][t] / 2);
+  try { localStorage.setItem(HABITS_KEY, JSON.stringify(mine)); } catch (_) {}
 }
 function friends() { try { return JSON.parse(localStorage.getItem(FRIENDS_KEY)) || {}; } catch (_) { return {}; } }
 function recordFriend(name, win) {
@@ -1383,7 +1406,7 @@ function lobbyStatus() {
 
 function hostStart() {
   const pick = readRules($('hostRules'));
-  Settings.set('bestOf', pick.bestOf); Settings.set('variants', pick.variants); Settings.set('timer', pick.timer); Settings.set('players', pick.players); Settings.set('teams', pick.teams);
+  Settings.set('bestOf', pick.bestOf); Settings.set('variants', pick.variants); Settings.set('timer', pick.timer); Settings.set('players', pick.players); Settings.set('teams', pick.teams); Settings.set('level', pick.level);
   const size = pick.teams ? 4 : pick.players;
   G.lobby = G.lobby.slice(0, size - 1);
   const humans = [myName(), ...G.lobby.map(x => x.name)];
@@ -1392,6 +1415,7 @@ function hostStart() {
   G.aiSeats = new Set(names.map((_, i) => i).filter(i => i >= humans.length));
   G.state = newGame(names, undefined, { variants: pick.variants, teams: pick.teams && size === 4, match: pick.bestOf > 1 ? { bestOf: pick.bestOf, wins: Array(size).fill(0), game: 1 } : null });
   G.state.personas = [...Array(humans.length).fill(null), ...pids];
+  G.state.level = pick.level;
   G.state.gid = Math.random().toString(36).slice(2);
   G.state.turnLimit = pick.timer;
   if (size === 2 && G.peerName) { const fr = friendLine(G.peerName); if (fr) setTimeout(() => toast(fr, 3000), 1500); }
@@ -1406,6 +1430,7 @@ function hostNextGame() {
   const names = s.seats.map(p => p.name), personas = s.personas;
   G.state = newGame(names, o.first, { variants: o.variants, match: o.match, teams: o.teams });
   G.state.personas = personas;
+  G.state.level = s.level;
   G.state.gid = Math.random().toString(36).slice(2);
   G.state.turnLimit = Settings.get('timer') || 0;
   pushState();
@@ -1458,7 +1483,7 @@ function timerTick() {
   if (current !== 'game' || !v || !G.deadlineLocal || v.actor == null) { el.classList.add('hide'); return; }
   const left = Math.max(0, Math.ceil((G.deadlineLocal - Date.now()) / 1000));
   el.classList.remove('hide');
-  el.textContent = `0:${String(left).padStart(2, '0')}`;
+  el.innerHTML = `${ico('hourglass')}0:${String(left).padStart(2, '0')}`;
   el.classList.toggle('low', left <= 10);
   const acting = v.actor === v.seat;
   if (acting && !v.spectator && left <= 5 && left > 0 && left !== G.lastTickSec) { G.lastTickSec = left; sfx.tick5(); }
@@ -1567,8 +1592,12 @@ function openPause() {
 // ---------- rules picker (solo setup and host lobby) ----------
 function rulesPickHTML(withTimer, withPlayers = true) {
   const d = Settings.data, on = new Set(d.variants || []);
-  const players = d.players || 2;
-  return `${withPlayers ? `<h3>Table</h3>
+  const players = d.players || 2, level = LEVELS[d.level] ? d.level : 'normal';
+  const stars = (n) => `<span class="stars">${[1, 2, 3, 4].map(k => ico(k <= n ? 'star' : 'star-o')).join('')}</span>`;
+  return `<h3>Computer challenge</h3>
+    <div class="setting" style="border:0;padding-bottom:4px"><span class="seg level" data-k="level">${Object.entries(LEVELS).map(([id, L]) => `<button data-v="${id}" class="${level === id ? 'on' : ''}">${stars(L.stars)}${L.name}</button>`).join('')}</span></div>
+    <p class="lvl-note">${LEVEL_NOTES[level]}</p>
+    ${withPlayers ? `<h3>Table</h3>
     <div class="setting"><span>Players<small>3 or more plays Tavern Round</small></span><span class="seg" data-k="players">${[2, 3, 4, 5, 6].map(n => `<button data-v="${n}" class="${players === n ? 'on' : ''}">${n}</button>`).join('')}</span></div>
     <div class="setting"><span>2v2 Teams<small>4 players, partners sit across. Once per game you can gift your partner a Heal.</small></span><button class="toggle ${d.teams ? 'on' : ''}" data-flag="teams" aria-label="Teams"></button></div>` : ''}
     <h3>Match</h3>
@@ -1586,6 +1615,7 @@ function wireRulesPick(box, onChange) {
   };
   box.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
     b.parentNode.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); sfx.pick();
+    if (b.parentNode.dataset.k === 'level') { const n = box.querySelector('.lvl-note'); if (n) n.textContent = LEVEL_NOTES[b.dataset.v]; }
     if (b.parentNode.dataset.k === 'players' && b.dataset.v !== '4') { const t = box.querySelector('[data-flag="teams"]'); if (t) t.classList.remove('on'); }
     changed();
   });
@@ -1594,7 +1624,8 @@ function wireRulesPick(box, onChange) {
 function readRules(box) {
   const seg = (k) => { const b = box.querySelector(`.seg[data-k="${k}"] button.on`); return b ? +b.dataset.v : 0; };
   const teams = !!box.querySelector('[data-flag="teams"].on');
-  return { bestOf: seg('bestOf') || 1, timer: seg('timer'), players: teams ? 4 : seg('players') || 2, teams, variants: [...box.querySelectorAll('[data-variant].on')].map(b => b.dataset.variant) };
+  const lv = box.querySelector('.seg[data-k="level"] button.on');
+  return { level: lv ? lv.dataset.v : 'normal', bestOf: seg('bestOf') || 1, timer: seg('timer'), players: teams ? 4 : seg('players') || 2, teams, variants: [...box.querySelectorAll('[data-variant].on')].map(b => b.dataset.variant) };
 }
 
 // ---------- choose your opponent ----------
@@ -1603,8 +1634,8 @@ function openSetup() {
   const list = Object.entries(PERSONAS).map(([id, p]) => {
     const locked = p.locked && !Trophies.keeperOpen();
     return `<button class="persona ${id === sel && !locked ? 'on' : ''} ${locked ? 'locked' : ''}" data-p="${id}">
-      <img src="${cupImg(p.cup)}" alt=""><span><b>${esc(locked ? '???' : p.name)}</b> <i>${esc(locked ? '' : p.title)}</i>${Trophies.beaten(id) ? '<span class="beat">BEATEN</span>' : ''}
-      <span class="stars"> ${'★'.repeat(p.stars)}${'☆'.repeat(4 - p.stars)}</span><small>${esc(p.blurb)}</small></span></button>`;
+      <img src="${cupImg(p.cup)}" alt=""><span><b>${locked ? ico('lock') + ' Locked' : esc(p.name)}</b> <i>${esc(locked ? '' : p.title)}</i>${Trophies.beaten(id) ? `<span class="beat">${ico('crown')} BEATEN</span>` : ''}
+      ${locked ? '' : `<span class="ab">${ico(p.ability)}${ABILITIES[p.ability].name}</span>`}<small>${esc(p.blurb)}</small></span></button>`;
   }).join('');
   $('personaList').innerHTML = list;
   $('personaList').querySelectorAll('.persona').forEach(b => b.onclick = () => {
@@ -1619,12 +1650,12 @@ function openSetup() {
 
 // ---------- trophies screen ----------
 function openTrophies() {
-  const icon = '<svg viewBox="0 0 24 24"><path d="M7 4h10v4a5 5 0 0 1-10 0zM7 6H4a3 3 0 0 0 3 4M17 6h3a3 3 0 0 1-3 4M12 13v4M8 21h8M9 17h6v4H9z"/></svg>';
+  const icon = ico('trophy');
   $('trophyCount').textContent = `${Trophies.count()} of ${TROPHIES.length} trophies`;
   $('trophyList').innerHTML = TROPHIES.map(t => `<div class="trophy ${Trophies.has(t.id) ? 'got' : ''}">${icon}<div><b>${t.name}</b><small>${t.desc} ${Trophies.rewardText(t)}.</small></div></div>`).join('');
   const backs = Trophies.unlockedBacks(), tables = Trophies.unlockedTables(), look = Trophies.look;
-  $('backPick').innerHTML = Object.entries(BACKS).map(([id, n]) => `<button class="cos ${look.back === id ? 'on' : ''} ${backs.includes(id) ? '' : 'locked'}" data-cb="${id}"><div class="sw b-${id}"></div>${backs.includes(id) ? n : 'Locked'}</button>`).join('');
-  $('tablePick').innerHTML = Object.entries(TABLES).map(([id, n]) => `<button class="cos ${look.table === id ? 'on' : ''} ${tables.includes(id) ? '' : 'locked'}" data-tl="${id}"><div class="tb t-${id}"></div>${tables.includes(id) ? n : 'Locked'}</button>`).join('');
+  $('backPick').innerHTML = Object.entries(BACKS).map(([id, n]) => `<button class="cos ${look.back === id ? 'on' : ''} ${backs.includes(id) ? '' : 'locked'}" data-cb="${id}"><div class="sw b-${id}"></div>${backs.includes(id) ? n : ico('lock') + ' Locked'}</button>`).join('');
+  $('tablePick').innerHTML = Object.entries(TABLES).map(([id, n]) => `<button class="cos ${look.table === id ? 'on' : ''} ${tables.includes(id) ? '' : 'locked'}" data-tl="${id}"><div class="tb t-${id}"></div>${tables.includes(id) ? n : ico('lock') + ' Locked'}</button>`).join('');
   $('backPick').querySelectorAll('[data-cb]').forEach(b => b.onclick = () => { if (b.classList.contains('locked')) { toast('Win trophies to unlock'); return; } Trophies.setLook('back', b.dataset.cb); sfx.pick(); openTrophies(); });
   $('tablePick').querySelectorAll('[data-tl]').forEach(b => b.onclick = () => { if (b.classList.contains('locked')) { toast('Win trophies to unlock'); return; } Trophies.setLook('table', b.dataset.tl); sfx.pick(); openTrophies(); });
   show('trophies');
@@ -1726,9 +1757,9 @@ function boot() {
   $('btnSolo').onclick = () => openSetup();
   $('btnStartSolo').onclick = () => {
     const pick = readRules($('soloRules'));
-    Settings.set('bestOf', pick.bestOf); Settings.set('variants', pick.variants); Settings.set('players', pick.players); Settings.set('teams', pick.teams);
+    Settings.set('bestOf', pick.bestOf); Settings.set('variants', pick.variants); Settings.set('players', pick.players); Settings.set('teams', pick.teams); Settings.set('level', pick.level);
     try { localStorage.removeItem(SAVE_KEY); } catch (_) {}
-    startSolo(null, { persona: Settings.get('persona'), bestOf: pick.bestOf, variants: pick.variants, players: pick.players, teams: pick.teams });
+    startSolo(null, { persona: Settings.get('persona'), bestOf: pick.bestOf, variants: pick.variants, players: pick.players, teams: pick.teams, level: pick.level });
   };
   $('btnTutorial').onclick = () => startTutorial();
   $('btnRulesTutorial').onclick = () => startTutorial();

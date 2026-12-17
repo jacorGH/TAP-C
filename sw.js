@@ -1,5 +1,5 @@
 // Offline cache. Bump VERSION with every release so phones pick up the new files.
-const VERSION = 'tapc-v1.3.0';
+const VERSION = 'tapc-v1.4.0';
 const FILES = [
   './', 'index.html', 'manifest.webmanifest', 'css/style.css',
   'js/main.js', 'js/fx.js', 'js/trophies.js', 'js/engine.js', 'js/ai.js', 'js/net.js', 'js/system.js', 'vendor/peerjs.min.js',

@@ -1,7 +1,7 @@
 // Trophies, the characters you've beaten, and the card backs / tables they unlock.
 const KEY = 'tapc.trophies.v1';
 
-export const BACKS = { classic: 'Classic', crimson: 'Crimson', emerald: 'Emerald', midnight: 'Midnight', frost: 'Frost', ivory: 'Ivory', gilded: 'Gilded' };
+export const BACKS = { classic: 'Classic', crimson: 'Crimson', emerald: 'Emerald', midnight: 'Midnight', frost: 'Frost', ivory: 'Ivory', gilded: 'Gilded', obsidian: 'Obsidian' };
 export const TABLES = { oak: 'Oak', walnut: 'Walnut', ember: 'Ember', royal: 'Royal', felt: 'Green Felt', night: 'Night' };
 
 export const TROPHIES = [
@@ -17,6 +17,7 @@ export const TROPHIES = [
   { id: 'company', name: 'Good Company', desc: 'Finish a game against a friend.', reward: ['table', 'night'] },
   { id: 'legend', name: 'Tavern Legend', desc: 'Beat Barnaby, Brother Aldous, Mad Magnus and Lady Nightshade.', reward: ['persona', 'keeper'] },
   { id: 'keeper', name: 'Keeper of the Chalice', desc: 'Beat the Chalice Keeper.', reward: ['back', 'gilded'] },
+  { id: 'expert', name: 'Out-Foxed the Expert', desc: 'Win a game against Expert computers.', reward: ['back', 'obsidian'] },
 ];
 const REWARD_NAME = { back: (v) => `New card back: ${BACKS[v]}`, table: (v) => `New table: ${TABLES[v]}`, persona: () => 'The Chalice Keeper wants a word…' };
 
@@ -60,6 +61,7 @@ export const Trophies = {
       if (!ctx.everPoisoned) add('clean');
       if (ctx.variants && ctx.variants.length) add('house');
       if (ctx.matchWon) add('match');
+      if (ctx.solo && ctx.level === 'expert') add('expert');
       if (ctx.solo && ctx.persona) {
         this.markBeaten(ctx.persona);
         if (['barnaby', 'aldous', 'magnus', 'nightshade'].every(p => data.beaten[p])) add('legend'); // Mother Hazel isn't needed for the Keeper

@@ -5,11 +5,52 @@ import { RULES, CARD_TYPES, ABILITIES, effectOfCards, chooserOf, alive, teamOf }
 const pick = (w) => { let r = Math.random() * w.reduce((a, b) => a + b[1], 0); for (const [k, v] of w) { if ((r -= v) <= 0) return k; } return w[w.length - 1][0]; };
 
 // Odds of what a hidden card from `seat` might be: their full deck minus their face-up discards.
-function unknownOdds(s, seat) {
-  const left = { ...(s.rules || RULES).DECK };
-  for (const c of s.seats[seat].discard) left[c.t] = Math.max(0, left[c.t] - 1);
-  const tot = CARD_TYPES.reduce((a, t) => a + left[t], 0) || 1;
-  return CARD_TYPES.map(t => [t, left[t] / tot]).filter(x => x[1] > 0);
+// Challenge levels. Characters keep their style (which cards they like, their lines, their ability);
+// the level decides how well they play.
+//  noise   how sloppy their choices are     blunder  chance of a careless random move
+//  count   card counting (uses face-up discards)      model    learns each player's habits from reveals
+//  cunning sharper spiking, doses and trades           kill     goes hard for the finish
+export const LEVELS = {
+  easy: { name: 'Easy', stars: 1, noise: 12, blunder: 0.5, count: false, model: false, cunning: false },
+  normal: { name: 'Normal', stars: 2, noise: 1.2, blunder: 0.04, count: true, model: false, cunning: false },
+  hard: { name: 'Hard', stars: 3, noise: 0.3, blunder: 0, count: true, model: false, cunning: true },
+  expert: { name: 'Expert', stars: 4, noise: 0, blunder: 0, count: true, model: true, cunning: true, kill: true },
+};
+let LV = LEVELS.normal; // set at the start of each decision
+
+// Expert's notebook: what each player has put in which cup, from every reveal so far
+export function noteRounds(s) { return remember(s); }
+function remember(s) {
+  const m = s._mem || (s._mem = { seq: 0, by: {}, cup: {} });
+  for (const e of s.events) {
+    if (e.kind !== 'round' || e.seq <= m.seq) continue;
+    m.seq = e.seq;
+    for (const r of e.results) r.cards.forEach((c, owner) => {
+      if (!c) return;
+      const by = m.by[owner] || (m.by[owner] = { n: 0 }); by[c.t] = (by[c.t] || 0) + 1; by.n++;
+      const name = (e.cupNames || [])[r.cup] || r.cup;
+      const cu = (m.cup[owner] || (m.cup[owner] = {}))[name] || (m.cup[owner][name] = { n: 0 }); cu[c.t] = (cu[c.t] || 0) + 1; cu.n++;
+    });
+  }
+  return m;
+}
+
+// Odds of what a hidden card from `seat` might be (cupName: which cup it's in, for Expert's habit model).
+function unknownOdds(s, seat, cupName) {
+  const R = s.rules || RULES;
+  const full = R.DECK;
+  const left = { ...full };
+  if (LV.count) for (const c of s.seats[seat].discard) left[c.t] = Math.max(0, left[c.t] - 1);
+  let odds = CARD_TYPES.map(t => [t, left[t]]);
+  if (LV.model && s._mem) {
+    const tot0 = CARD_TYPES.reduce((a, t) => a + full[t], 0);
+    const by = s._mem.by[seat], cu = s._mem.cup[seat] && s._mem.cup[seat][cupName];
+    // only trust a habit once it's been seen a few times, and never let it swamp the card count
+    const ratio = (tbl, t) => (tbl && tbl.n >= 6 ? Math.max(0.3, Math.min(3, Math.pow(((tbl[t] || 0) + 1) / (tbl.n * full[t] / tot0 + 1), 0.6))) : 1);
+    odds = odds.map(([t, w]) => [t, w * ratio(cu, t)]);
+  }
+  const tot = odds.reduce((a, x) => a + x[1], 0) || 1;
+  return odds.map(([t, w]) => [t, w / tot]).filter(x => x[1] > 0);
 }
 
 // How good is this result for player p (bigger = better). willTick: p takes poison damage before acting again.
@@ -30,53 +71,61 @@ function cupValue(s, me, i, drinker, willTick) {
   const val = (cards) => utility(p, effectOfCards(cards, p, R, ctx), willTick, R);
   if (!unknown.length) return val(known);
   let ev = 0;
-  const o1 = unknownOdds(s, unknown[0]);
+  const cn = s.cupNames ? s.cupNames[i] : i;
+  const o1 = unknownOdds(s, unknown[0], cn);
   if (unknown.length === 1) { for (const [t, pr] of o1) ev += pr * val([...known, { t, owner: unknown[0] }]); return ev; }
-  const o2 = unknownOdds(s, unknown[1]);
+  const o2 = unknownOdds(s, unknown[1], cn);
   for (const [t, pr] of o1) for (const [u, pu] of o2) ev += pr * pu * val([...known, { t, owner: unknown[0] }, { t: u, owner: unknown[1] }]);
   return ev;
 }
 
-const NOISE = { easy: 6, normal: 0.8, hard: 0.1 };
 
 // The computer characters. w = how much they like placing each card; noise = how sloppy their choices are.
 export const PERSONAS = {
   barnaby: {
-    name: 'Barnaby', title: 'the Barkeep', cup: 'wooden', stars: 2, ability: 'taster', noise: 1.4, w: {},
+    name: 'Barnaby', title: 'the Barkeep', cup: 'wooden', ability: 'taster', w: {},
     blurb: 'Pours a fair drink. Mostly.',
     quips: { hi: ['Welcome in! First round is on me.'], youHurt: ['Drink up!', 'House special.', 'Should have dumped that one.'], meHurt: ['Ouch! Who mixed this?', 'Well played.'], meGood: ['Ahh, refreshing.'], win: ['Good game! Same time tomorrow?'], lose: ['Well played. Drinks are on me.'] },
   },
   aldous: {
-    name: 'Brother Aldous', title: 'the Gentle', cup: 'sake', stars: 1, ability: 'monk', noise: 9, w: { heal: 3.5, purify: 3, antidote: 2.5, acid: 1, poison: 1, placebo: 2.5 },
+    name: 'Brother Aldous', title: 'the Gentle', cup: 'sake', ability: 'monk', w: { heal: 3.5, purify: 3, antidote: 2.5, acid: 1, poison: 1, placebo: 2.5 },
     blurb: 'Kind and forgiving. Loves Heal and Purify.',
     quips: { hi: ['Peace be with you, friend.'], youHurt: ['Oh dear. I am so sorry.', 'Forgive me.'], meHurt: ['A lesson in humility.', 'Bless you anyway.'], meGood: ['A gift!'], win: ['A fair contest. Bless you.'], lose: ['Well earned, friend.'] },
   },
   magnus: {
-    name: 'Mad Magnus', title: 'the Reckless', cup: 'mojito', stars: 2, ability: 'brute', noise: 2.6, w: { acid: 8, poison: 2, placebo: 1.5, purify: 0.6, heal: 0.8, antidote: 0.5 },
+    name: 'Mad Magnus', title: 'the Reckless', cup: 'mojito', ability: 'brute', w: { acid: 8, poison: 2, placebo: 1.5, purify: 0.6, heal: 0.8, antidote: 0.5 },
     blurb: 'Throws Acid at everything. Thinks later.',
     quips: { hi: ['ACID FOR EVERYONE!'], youHurt: ['HA! Sizzle!', 'Burns, does it?'], meHurt: ['Worth it!', 'GAH!'], meGood: ['More!'], win: ['MAGNUS WINS!'], lose: ['Again! AGAIN!'] },
   },
   nightshade: {
-    name: 'Lady Nightshade', title: 'the Poisoner', cup: 'martini', stars: 3, ability: 'poisoner', noise: 0.15, hard: true, w: { poison: 7, acid: 2.5, placebo: 2, purify: 1, heal: 0.8 },
+    name: 'Lady Nightshade', title: 'the Poisoner', cup: 'martini', ability: 'poisoner', w: { poison: 7, acid: 2.5, placebo: 2, purify: 1, heal: 0.8 },
     blurb: 'Poison is her love language. Plays sharp.',
     quips: { hi: ['Shall we have a drink, darling?'], youHurt: ['Mmm. Savor it.', 'You look a little pale.'], meHurt: ['How rude.', 'Clever. For now.'], meGood: ['Delicious.'], win: ['Sweet dreams, darling.'], lose: ['Impressive. I hate it.'] },
   },
   hazel: {
-    name: 'Mother Hazel', title: 'the Herbalist', cup: 'sake', stars: 2, ability: 'alchemist', noise: 1.2, w: { antidote: 2.5, heal: 2, poison: 3, placebo: 2.4 },
+    name: 'Mother Hazel', title: 'the Herbalist', cup: 'sake', ability: 'alchemist', w: { antidote: 2.5, heal: 2, poison: 3, placebo: 2.4 },
     blurb: 'Knows every herb. Cures herself, poisons you.',
     quips: { hi: ['Sit, dearie. Have some tea.'], youHurt: ['Bitter herbs, dearie.', 'Should have asked first.'], meHurt: ['Ooh, nasty brew.', 'Hm. Well done.'], meGood: ['Lovely.'], win: ['Off you go, dearie.'], lose: ['Clever thing, aren\u2019t you.'] },
   },
   keeper: {
-    name: 'The Chalice Keeper', title: '', cup: 'chalice', stars: 4, ability: 'trickster', noise: 0, hard: true, chalice: true, locked: true, w: { poison: 4, acid: 3.5, placebo: 2 },
+    name: 'The Chalice Keeper', title: '', cup: 'chalice', ability: 'trickster', minLevel: 'hard', chalice: true, locked: true, w: { poison: 4, acid: 3.5, placebo: 2 },
     blurb: 'Beat the other four to unlock. They always poison the Chalice.',
     quips: { hi: ['The Chalice awaits.'], youHurt: ['They always poison the Chalice.', 'As foretold.'], meHurt: ['Interesting.'], meGood: ['The Chalice provides.'], win: ['The Chalice remains mine.'], lose: ['The Chalice… is yours.'] },
   },
 };
 
-const asPersona = (p) => (typeof p === 'string' ? { noise: NOISE[p] ?? 0.8, hard: p === 'hard', easy: p === 'easy', w: {} } : p || PERSONAS.barnaby);
+const asPersona = (p) => (typeof p === 'string' || !p ? PERSONAS.barnaby : p);
+const ORDER = ['easy', 'normal', 'hard', 'expert'];
+// the level a character actually plays at (the Chalice Keeper never plays below Hard)
+export function levelFor(level, persona) { const min = persona && persona.minLevel; return min && ORDER.indexOf(min) > ORDER.indexOf(level) ? min : LEVELS[level] ? level : 'normal'; }
 
-export function aiNextAction(s, me, persona = 'normal') {
+export function aiNextAction(s, me, persona = 'barnaby', level) {
+  // older callers passed a level name as the persona
+  if (typeof persona === 'string' && LEVELS[persona] && !level) { level = persona; persona = null; }
   const P = asPersona(persona);
+  LV = LEVELS[levelFor(level || s.level || 'normal', P)];
+  if (LV.model) remember(s);
+  const sloppy = Math.random() < LV.blunder;
   const R = s.rules || RULES;
   if (s.phase === 'pick' && s.pickQueue[0] === me) {
     const free = Object.keys(ABILITIES).filter(id => !s.seats.some(p => p.ability === id));
@@ -100,34 +149,53 @@ export function aiNextAction(s, me, persona = 'normal') {
       if (c) return { type: 'place', cup: ch, card: c.id };
     }
     const cup = open[Math.floor(Math.random() * open.length)];
-    const w = P.easy ? { acid: 1, poison: 1, placebo: 1, purify: 1, heal: 1, antidote: 1 }
+    // Classic read: a cup the chooser already has a card in is the one they'll serve me if their card is bad,
+    // so guard it (Purify, a cure); save Acid and Poison for the cups they'd drink from.
+    let guard = null;
+    if (LV.cunning && !sloppy && s.mode === 'classic') {
+      const foeCard = s.cups[cup].slots.some((c, o) => c && o !== me);
+      guard = foeCard ? { purify: 5, antidote: p.poison ? 3 : 1.6, heal: 1.6, placebo: 1, poison: 0.45, acid: 0.25 }
+        : { acid: 2.6, poison: 2.3, placebo: 1, purify: 0.25, heal: 0.6, antidote: 0.5 };
+    } else if (LV.cunning && !sloppy && !s.teams) {
+      // Tavern: the chooser usually hands the dosed cup to the player whose turn it is, so spike to protect myself
+      guard = { purify: 3, placebo: 1.5, antidote: p.poison ? 2.5 : 1.2, heal: 1.2, acid: 0.7, poison: 0.7 };
+    }
+    const w = sloppy || !LV.count ? { acid: 1, poison: 1, placebo: 1, purify: 1, heal: 1, antidote: 1, ...(sloppy ? {} : P.w) }
       : { acid: 3, poison: 3.2, placebo: 2.6, purify: 1.2, heal: p.hp <= 3 ? 2 : 1, antidote: p.poison ? 2.2 : 0.6, ...P.w };
-    if (P.hard) { // keep a cure for when it matters, press harder when the other player is hurting
+    if (LV.cunning) { // keep a cure for when it matters, press harder when the other player is hurting
       const foes = alive(s).filter(i => teamOf(s, i) !== teamOf(s, me));
       if (!p.poison) w.antidote = 0.25;
       if (foes.some(i => s.seats[i].poison)) w.poison = (w.poison || 1) + 1.5;
-      if (foes.some(i => s.seats[i].hp <= 2)) w.acid = (w.acid || 1) + 2;
+      if (foes.some(i => s.seats[i].hp <= 2)) w.acid = (w.acid || 1) + (LV.kill ? 4 : 2);
+      if (LV.kill && foes.some(i => s.seats[i].poison >= R.LETHAL_POISON - 1)) w.poison = (w.poison || 1) + 4;
     }
-    const t = pick([...new Set(p.hand.map(c => c.t))].map(t => [t, w[t] ?? 1]));
+    const t = pick([...new Set(p.hand.map(c => c.t))].map(t => [t, (w[t] ?? 1) * (guard ? guard[t] : 1)]));
     return { type: 'place', cup, card: p.hand.find(c => c.t === t).id };
   }
   if (s.phase === 'dosing' && chooserOf(s) === me) {
     // add one bad card to a cup, to hand to a rival later
     const p = s.seats[me];
-    const bad = p.hand.find(c => c.t === (R.LETHAL_POISON <= 3 ? 'poison' : 'acid')) || p.hand.find(c => c.t === 'acid' || c.t === 'poison');
-    if (!bad || Math.random() < (P.easy ? 0.5 : 0.1)) return { type: 'skipDose' };
+    let want = R.LETHAL_POISON <= 3 ? 'poison' : 'acid';
+    if (LV.kill) { // finish someone off if a single card can do it
+      const rivals = alive(s).filter(i => teamOf(s, i) !== teamOf(s, me));
+      if (rivals.some(i => s.seats[i].poison >= R.LETHAL_POISON - 1)) want = 'poison';
+      if (rivals.some(i => s.seats[i].hp <= 2)) want = 'acid';
+    }
+    const bad = p.hand.find(c => c.t === want) || p.hand.find(c => c.t === 'acid' || c.t === 'poison');
+    if (!bad || Math.random() < (sloppy || !LV.count ? 0.5 : 0.1)) return { type: 'skipDose' };
     return { type: 'dose', cup: Math.floor(Math.random() * s.cups.length), card: bad.id };
   }
   if (s.phase === 'choosing' && chooserOf(s) === me) {
     const p = s.seats[me];
     // Taster: taste the cup with the most hidden cards before deciding
-    if (R.ABILITIES && p.ability === 'taster' && !p.used.taster) {
+    if (R.ABILITIES && p.ability === 'taster' && !p.used.taster && !(LV.blunder > 0.2 && Math.random() < 0.6)) {
       let bi = 0, bc = -1;
       s.cups.forEach((c, i) => { const hidden = c.slots.filter((x, o) => x && o !== me).length; if (hidden > bc) { bc = hidden; bi = i; } });
       return { type: 'taste', cup: bi };
     }
     if (!s._aiPlan || s._aiPlan.turn !== s.turn) {
-      s._aiPlan = s.mode === 'classic' ? { ...planFate(s, me, P.noise ?? 0.8), turn: s.turn } : { assign: planTavern(s, me, P.noise ?? 0.8), turn: s.turn };
+      const noise = sloppy ? 60 : LV.noise; // a blunder is a near-random hand-out
+      s._aiPlan = s.mode === 'classic' ? { ...planFate(s, me, noise), turn: s.turn } : { assign: planTavern(s, me, noise), turn: s.turn };
     }
     const plan = s._aiPlan;
     if (s.mode === 'classic') {
@@ -137,7 +205,7 @@ export function aiNextAction(s, me, persona = 'normal') {
     }
     return { type: 'pickFate' };
   }
-  if (s.phase === 'trick' && s.trickster === me) return { type: 'trick', with: planTrick(s, me) };
+  if (s.phase === 'trick' && s.trickster === me) return { type: 'trick', with: LV.cunning || Math.random() < 0.5 ? planTrick(s, me) : null };
   return null;
 }
 
@@ -173,7 +241,12 @@ function planTavern(s, me, noise) {
   const myCup = free().sort((a, b) => forMe[b] - forMe[a])[0]; take(myCup, me);
   const friends = seats.filter(i => i !== me && teamOf(s, i) === teamOf(s, me));
   for (const f of friends) { const c = free().sort((a, b) => cupValue(s, me, b, f, false) - cupValue(s, me, a, f, false))[0]; take(c, f); }
-  const rivals = seats.filter(i => teamOf(s, i) !== teamOf(s, me)).sort((a, b) => (s.seats[b].hp - s.seats[b].poison) - (s.seats[a].hp - s.seats[a].poison));
+  const strength = (i) => s.seats[i].hp - s.seats[i].poison;
+  // the strongest rival gets the worst cup; Expert first finishes off anyone one bad cup would knock out
+  const killable = (i) => LV.kill && (s.seats[i].hp <= 2 || s.seats[i].poison >= (s.rules || RULES).LETHAL_POISON - 1);
+  // ties are broken at random, so nobody (like the human in seat 0) gets picked on by default
+  const tie = Object.fromEntries(seats.map(i => [i, Math.random()]));
+  const rivals = seats.filter(i => teamOf(s, i) !== teamOf(s, me)).sort((a, b) => (killable(b) - killable(a)) || (strength(b) - strength(a)) || (tie[a] - tie[b]));
   // dump the cup that looks best for the strongest rival
   if (rivals.length) { const r = rivals[0]; const d = free().sort((a, b) => cupValue(s, me, b, r, false) - cupValue(s, me, a, r, false) + jitter())[0]; take(d, -1); }
   for (const r of rivals) { const c = free().sort((a, b) => cupValue(s, me, a, r, false) - cupValue(s, me, b, r, false) + jitter())[0]; if (c != null) take(c, r); }
