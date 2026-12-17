@@ -5,7 +5,7 @@ import { Net, cleanCode } from './net.js';
 import { Settings, sfx, buzz, unlockAudio, setVolume, setMuted, setMusic, initWakeLock, initTouchGuards, initServiceWorker, isIOS, isStandalone } from './system.js';
 import { confetti, shake, flash, FX } from './fx.js';
 
-const VERSION = 'v1.4.0';
+const VERSION = 'v1.5.0';
 const $ = (id) => document.getElementById(id);
 const wait = (ms) => new Promise(r => setTimeout(r, ms));
 // Custom icons from the sprite in index.html
@@ -30,8 +30,8 @@ const PHRASES = ['Cheers!', 'Drink up!', 'Hmm… suspicious', 'Nice bluff!', 'Ou
 const LEVEL_NOTES = {
   easy: 'Relaxed. Makes careless mistakes and ignores what\u2019s been played.',
   normal: 'A fair game. Plays sensibly with the odd slip.',
-  hard: 'Counts every discard, guards the right cups, rarely slips.',
-  expert: 'Plays like Hard and studies your habits. It remembers them between games.',
+  hard: 'Counts every discard, guards the right cups, never slips. No take-backs: a card you set stays face down.',
+  expert: 'Plays like Hard and studies your habits, even between games. No take-backs: a card you set stays face down.',
 };
 const tw = (ms) => wait(ms * (Settings.get('fast') ? 0.55 : 1) * (G.view && G.view.n > 3 ? 0.72 : 1)); // reveal pacing (quicker at big tables)
 
@@ -359,7 +359,7 @@ const board = $('board');
 const els = new Map();   // id -> element
 let BW = 60, BH = 90;     // base card size (scaled by transform)
 
-function resetBoard() { board.innerHTML = ''; els.clear(); G.sel = null; board.classList.remove('lost'); $('vigPoison').style.opacity = 0; $('vigHeart').classList.remove('on'); }
+function resetBoard() { board.innerHTML = ''; els.clear(); G.sel = null; G.tilt = {}; board.classList.remove('lost'); $('vigPoison').style.opacity = 0; $('vigHeart').classList.remove('on'); }
 
 function mk(id, cls, html = '') {
   let e = els.get(id);
@@ -487,10 +487,10 @@ function render(instant) {
     }
     const marked = dump || drinker != null, toMe = drinker === my;
     let dy = 0, rot = 0;
-    if (dump) rot = 45; else if (marked) dy = (toMe ? 1 : -1) * L.ch * 0.2;
+    if (dump) rot = tiltOf(i); else if (marked) dy = (toMe ? 1 : -1) * L.ch * 0.2;
     if (cup.classList.contains('gone')) { cup.classList.add('instant'); cup.style.transform = `translate(${r.x}px, ${r.y + dy}px) rotate(${rot}deg)`; cup.getBoundingClientRect(); cup.classList.remove('instant'); }
-    else if (!cup._drag) { cup.style.transform = `translate(${r.x}px, ${r.y + dy}px) rotate(${rot}deg)`; }
-    cup.style.zIndex = 3;
+    else if (!cup._drag) { cup.style.transform = `translate(${r.x}px, ${r.y + dy}px) rotate(${rot}deg)${dump ? ' scale(.86)' : ''}`; }
+    cup.style.zIndex = dump ? 7 : 8; // spiked cards tuck under the cup (they sit at 2-6); a tipped cup lies under its neighbours
     cup.classList.toggle('m-me', marked && !dump && toMe);
     cup.classList.toggle('m-opp', marked && !dump && !toMe);
     cup.classList.toggle('m-dump', dump);
@@ -514,15 +514,15 @@ function render(instant) {
       const rel = owner === my && !v.spectator ? 'me' : relOf(owner) === 'me' ? 'opp' : relOf(owner);
       const e = keep(cardEl(c.id, c.t));
       const pos = slotCenter(i, rel === 'me' ? 'me' : 'up', rel === 'me' ? 0 : stack++);
-      const fresh = rel === 'me' && v.placedThisTurn.includes(c.id);
+      const fresh = rel === 'me' && v.placedThisTurn.includes(c.id) && !v.strict;
       const tasted = !!c.tasted;
       e.classList.toggle('down', !fresh && !tasted);
       e.classList.toggle('fresh', fresh);
       e.classList.toggle('tasted', tasted);
-      e.classList.toggle('peeked', rel === 'me' && !fresh && Settings.get('peek') && !(v.rules && v.rules.NO_PEEK) && !v.spectator);
+      e.classList.toggle('peeked', rel === 'me' && !fresh && Settings.get('peek') && !(v.rules && v.rules.NO_PEEK) && !v.strict && !v.spectator);
       e.classList.remove('sel');
       if (rel !== 'me') { const a = multi ? trackerCenter(rel) : { ...oppHandAnchor(), w: L.pw * 0.8 }; arrive(e, { x: a.x, y: a.y, w: (a.w || L.podW) * 0.5, rot: 180 }); }
-      put(e, pos.x, pos.y, L.sw, rel === 'me' || tasted ? 0 : 180, 2 + (rel === 'me' ? 0 : stack));
+      put(e, pos.x, pos.y, L.sw, rel === 'me' || tasted ? 0 : 180, 2 + (rel === 'me' ? 0 : Math.min(stack, 4)));
       e._where = { kind: 'slot', cup: i, rel };
     });
   }
@@ -646,8 +646,8 @@ function renderStatus() {
   } else if (ph === 'setting' && isMe(v.setter)) {
     const left = v.cups.filter(c => !c.slots[my]).length;
     if (left && v.me.handCards.length) {
-      txt.innerHTML = G.sel ? 'Now tap a glowing spot by a cup' : `<b>Your turn.</b> Drag a card to each empty cup (${left} left)`;
-    } else txt.innerHTML = '<b>Cups are spiked.</b> Tap a card to take it back';
+      txt.innerHTML = G.sel ? 'Now tap a glowing spot by a cup' : `<b>Your turn.</b> Drag a card to each empty cup (${left} left)${v.strict ? '. No take-backs' : ''}`;
+    } else txt.innerHTML = v.strict ? '<b>Cups are spiked.</b> No take-backs now' : '<b>Cups are spiked.</b> Tap a card to take it back';
     showBtn('Done', v.canFinish, () => { if (doAction({ type: 'doneSetting' })) { sfx.flip(); buzz(15); } });
     if (canGift()) showAlt('Gift a Heal', giftHeal);
   } else if (ph === 'setting') {
@@ -661,10 +661,10 @@ function renderStatus() {
     if (G.tasting) txt.innerHTML = '<b>Taster:</b> tap a cup to taste it';
     else if (v.mode === 'classic') {
       const n = ['serve', 'drink', 'dump'].filter(k => v.choices[k] != null).length;
-      txt.innerHTML = n < 3 ? `<b>Pick your fate.</b> Swipe a cup ${ico('up')} to ${esc(v.opp.name)}, ${ico('down')} to you, tap to dump` : `<b>Ready?</b> Swipe or tap to change`;
+      txt.innerHTML = n < 3 ? `<b>Pick your fate.</b> Swipe a cup ${ico('up')} to ${esc(v.opp.name)}, ${ico('down')} to you, tip one sideways to dump` : `<b>Ready?</b> Swipe or tip to change`;
     } else {
       const done = tavernComplete(v);
-      txt.innerHTML = done ? '<b>Ready?</b> Tap a cup to change who gets it' : '<b>Hand out the cups.</b> Tap a cup to pick who drinks it. One gets dumped.';
+      txt.innerHTML = done ? '<b>Ready?</b> Tap a cup to change who gets it' : '<b>Hand out the cups.</b> Tap a cup to pick who drinks it. Tip one sideways to dump it.';
     }
     const ready = v.mode === 'classic' ? ['serve', 'drink', 'dump'].every(k => v.choices[k] != null) : tavernComplete(v);
     showBtn(v.mode === 'classic' ? 'Pick your fate!' : 'Serve them!', ready && !G.tasting, () => { if (doAction({ type: 'pickFate' })) buzz(25); });
@@ -758,7 +758,10 @@ function wireCard(e) {
     const w = e._where;
     if (!w || !G.view) return;
     if (w.kind === 'slot' && w.rel === 'me') { // take back a card placed this turn
-      if (canSet() && G.view.placedThisTurn.includes(e.dataset.id)) { if (doAction({ type: 'unplace', cup: w.cup })) { sfx.card(); buzz(8); } }
+      if (canSet() && G.view.placedThisTurn.includes(e.dataset.id)) {
+        if (G.view.strict) { toast('No take-backs on ' + (LEVELS[G.view.level] || LEVELS.hard).name); buzz(20); return; }
+        if (doAction({ type: 'unplace', cup: w.cup })) { sfx.card(); buzz(8); }
+      }
       return;
     }
     if (w.kind !== 'hand') return;
@@ -823,35 +826,65 @@ function placeSel(i) {
   if (doAction({ type: canDose() ? 'dose' : 'place', cup: i, card: id })) { sfx.place(); buzz(12); }
 }
 
+// Which way a dumped cup leans: the way you tipped it (right if tapped)
+function tiltOf(i) { return (G.tilt && G.tilt[i]) || 45; }
+const TIP = 45, TIP_AT = 22; // full tip, and how far you must tip it to dump
+
 function wireCup(cup, i) {
   let st = null;
+  const rect = () => cupRect(i);
+  const show = (dy, rot) => { const r = rect(); cup.style.zIndex = 9; cup.style.transform = `translate(${r.x}px, ${r.y + dy}px) rotate(${rot}deg)${Math.abs(rot) >= TIP_AT ? ' scale(.86)' : ''}`; };
   cup.addEventListener('pointerdown', (ev) => {
     unlockAudio();
     if (canPlace() && G.sel) { placeSel(i); return; }
     if (!canChoose()) return;
     if (G.tasting) { G.tasting = false; if (doAction({ type: 'taste', cup: i })) { sfx.cure(); buzz(15); } return; }
-    if (G.view.mode === 'tavern') { openAssign(i); return; }
-    st = { x: ev.clientX, y: ev.clientY, base: cup.style.transform };
+    st = { x: ev.clientX, y: ev.clientY, axis: null, rot: 0, buzzed: false };
     try { cup.setPointerCapture(ev.pointerId); } catch (_) {}
   });
   cup.addEventListener('pointermove', (ev) => {
     if (!st) return;
-    const dy = Math.max(-L.ch * 0.45, Math.min(L.ch * 0.45, ev.clientY - st.y));
-    if (Math.abs(dy) > 6) { cup._drag = true; cup.style.transition = 'none'; const r = cupRect(i); cup.style.transform = `translate(${r.x}px, ${r.y + dy}px)`; }
+    const dx = ev.clientX - st.x, dy = ev.clientY - st.y;
+    if (!st.axis && Math.hypot(dx, dy) > 8) {
+      st.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : (G.view.mode === 'classic' ? 'y' : 'none');
+      if (st.axis !== 'none') { cup._drag = true; cup.classList.add('tipping'); }
+    }
+    if (st.axis === 'x') {          // tip the cup over, following the finger
+      st.rot = Math.max(-TIP, Math.min(TIP, dx * 0.6));
+      show(0, st.rot);
+      const past = Math.abs(st.rot) >= TIP_AT;
+      cup.classList.toggle('will-dump', past);
+      if (past && !st.buzzed) { st.buzzed = true; buzz(6); } else if (!past) st.buzzed = false;
+    } else if (st.axis === 'y') {   // slide toward a player
+      show(Math.max(-L.ch * 0.45, Math.min(L.ch * 0.45, dy)), 0);
+    }
   });
   const end = (ev, cancel) => {
     if (!st) return;
-    const dy = ev.clientY - st.y, dx = ev.clientX - st.x; st = null;
-    cup._drag = false; cup.style.transition = '';
+    const s = st; st = null;
+    const dy = ev.clientY - s.y;
+    cup._drag = false; cup.classList.remove('tipping', 'will-dump');
     if (cancel) { render(); return; }
     const v = G.view;
+    if (v.mode === 'tavern') {
+      if (s.axis === 'x' && Math.abs(s.rot) >= TIP_AT) {
+        (G.tilt ||= {})[i] = Math.sign(s.rot) * TIP;
+        if (doAction({ type: 'assign', cup: i, to: -1 })) { sfx.pour(); buzz(12); } else render();
+      } else if (!s.axis) openAssign(i);
+      else render();
+      return;
+    }
     const cur = v.choices.serve === i ? 'serve' : v.choices.drink === i ? 'drink' : v.choices.dump === i ? 'dump' : null;
     let what;
-    if (dy < -24 && Math.abs(dy) > Math.abs(dx)) what = 'serve';       // toward the setter (they sit at the top)
-    else if (dy > 24 && Math.abs(dy) > Math.abs(dx)) what = 'drink';   // toward me
-    else what = cur ? null : 'dump';                                    // tap: dump, or clear a mark
-    if (what === cur) what = cur; // swiping the same way again keeps it
-    if (doAction({ type: 'mark', cup: i, what })) { what ? sfx.slide() : sfx.card(); buzz(10); } else render();
+    if (s.axis === 'x') {
+      if (Math.abs(s.rot) < TIP_AT) { render(); return; }   // not tipped far enough: it rights itself
+      (G.tilt ||= {})[i] = Math.sign(s.rot) * TIP;
+      what = 'dump';
+    } else if (s.axis === 'y' && dy < -24) what = 'serve';  // toward the setter (they sit at the top)
+    else if (s.axis === 'y' && dy > 24) what = 'drink';      // toward me
+    else if (s.axis === 'y') { render(); return; }
+    else { what = cur ? null : 'dump'; if (what === 'dump' && G.tilt) delete G.tilt[i]; } // tap: dump, or clear a mark
+    if (doAction({ type: 'mark', cup: i, what })) { what === 'dump' ? sfx.pour() : what ? sfx.slide() : sfx.card(); buzz(10); } else render();
   };
   cup.addEventListener('pointerup', (ev) => end(ev, false));
   cup.addEventListener('pointercancel', (ev) => end(ev, true));
@@ -1020,7 +1053,7 @@ async function playRound(e, v) {
       el.classList.add('rv', owner === my && !v.spectator ? 'own-me' : 'own-opp');
       if (!el.querySelector('.tag')) { const tg = document.createElement('span'); tg.className = 'tag'; el.appendChild(tg); }
       el.querySelector('.tag').textContent = owner === my && !v.spectator ? 'YOURS' : short(v.names[owner]);
-      setTimeout(() => { el.classList.remove('down'); if (el._pos) put(el, el._pos.cx, el._pos.cy, el._pos.w * 1.08, 0, 6); }, k * 120);
+      setTimeout(() => { el.classList.remove('down'); if (el._pos) put(el, el._pos.cx, el._pos.cy, el._pos.w * 1.08, 0, 9); }, k * 120);
       shown.push({ el, c, owner });
     });
     await tw(520);
@@ -1036,8 +1069,9 @@ async function playRound(e, v) {
 
     if (r.role === 'dump') {
       sfx.pour(); setTimeout(() => sfx.splash(), 250);
-      if (cup) { cup.style.transform = `translate(${rc.x}px, ${rc.y}px) rotate(95deg)`; }
-      FX.splash(rc.x + rc.w * 0.9, rc.y + rc.h * 0.35, r.cup === 2 ? '#8a1e1e' : '#9a5a2a');
+      const side = tiltOf(r.cup) < 0 ? -1 : 1;
+      if (cup) { cup.style.transform = `translate(${rc.x}px, ${rc.y}px) rotate(${side * 95}deg)`; }
+      FX.splash(rc.x + rc.w * (side < 0 ? 0.1 : 0.9), rc.y + rc.h * 0.35, r.cup === 2 ? '#8a1e1e' : '#9a5a2a');
       await tw(650);
       cup && cup.classList.add('gone');
       continue;
@@ -1670,7 +1704,7 @@ const TUT = [
   { text: 'Barnaby now picks <b>one cup for you</b>, <b>one for himself</b>, and <b>dumps</b> one.', until: () => false, untilRound: 1 },
   { text: 'Each revealed card shows <b>who planted it</b>. Crossed-out cards were cancelled. The <b>ledger</b> button keeps every reveal.', btn: 'Next' },
   { text: 'The two cups nobody picked <b>keep their cards</b> for next turn. Now Barnaby spikes the cups…', until: (v) => v.phase === 'choosing' && v.setter !== v.seat },
-  { text: '<b>Your turn to choose.</b> Swipe a cup <b>up</b> to make Barnaby drink it, <b>down</b> to drink it yourself, and <b>tap</b> one to dump it. Then tap <b>Pick your fate!</b>', until: () => false, untilRound: 2 },
+  { text: '<b>Your turn to choose.</b> Swipe a cup <b>up</b> to make Barnaby drink it, <b>down</b> to drink it yourself, and tip one <b>sideways</b> to dump it. Then tap <b>Pick your fate!</b>', until: () => false, untilRound: 2 },
   { text: "<b>That's the game!</b> Poison hurts you at the start of each of your turns until an Antidote clears it. Hit 0 health or 5 poison and you lose. Good luck!", btn: 'Play on', last: true },
 ];
 function startTutorial() {

@@ -5,9 +5,10 @@ A two-player card game of poison, bluffing and nerve, as a phone-first web app f
 - Play five computer characters, or a friend over peer-to-peer with a 4-letter code (text the invite link). More friends can join with the same code to watch.
 - 2 players (classic) or 3-6 players (Tavern Round), plus 2v2 Teams. Empty seats are filled by computer players.
 - Abilities house rule: Alchemist, Brute, Taster, Poisoner, Monk, Trickster.
-- Computer challenge levels: Easy, Normal, Hard, Expert (Expert learns your habits over games; levels are in `LEVELS` in `js/ai.js`).
+- Computer challenge levels: Easy, Normal, Hard, Expert (Expert learns your habits over games; levels are in `LEVELS` in `js/ai.js`). On Hard and Expert a set card is final: no take-backs and no peeking.
 - Tutorial, best-of-3 matches, house rules (Sudden Death, Toxic, Big Decks, Memory), online turn timer.
 - Trophies unlock card backs and tables. Generated tavern music.
+- Choosing: swipe a cup up or down to hand it out, tip it sideways to dump it.
 - Custom icon set, drawn in-house (the `<symbol>` sprite at the top of `index.html`).
 - Works offline once loaded (no CDN files). Add it to your Home Screen to play full screen.
 - Keeps the screen awake, no double-tap zoom, no text selection.

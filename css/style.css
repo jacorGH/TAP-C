@@ -382,3 +382,7 @@ input { font: inherit; -webkit-user-select: text; user-select: text; }
 .lvl-note { color: var(--muted); font-size: 13px; text-align: center; margin: 2px 0 6px; min-height: 2.6em; }
 #chip .ico, #timer .ico { width: 13px; height: 13px; color: var(--gold); margin-right: 3px; }
 [data-cardback="obsidian"] .card .back, [data-cardback="obsidian"] .deckart, .sw.b-obsidian { filter: grayscale(1) sepia(.15) brightness(.68) contrast(1.35); }
+
+/* v1.5: tip a cup sideways to dump it */
+.cup.tipping { transition: filter .2s !important; animation: none; }
+.cup.will-dump img { filter: grayscale(.5) brightness(.8) drop-shadow(0 6px 10px rgba(0,0,0,.6)); }

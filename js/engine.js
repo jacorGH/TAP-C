@@ -215,6 +215,9 @@ function assignComplete(s) {
 }
 
 // Apply an action from a seat. Returns null on success or an error string.
+// Hard and Expert: a set card is final. No take-backs, no peeking at it again.
+export function isStrict(s) { return s.level === 'hard' || s.level === 'expert'; }
+
 export function act(s, seat, a) {
   if (s.phase === 'over') return 'Game over';
   const R = s.rules || RULES;
@@ -240,6 +243,7 @@ export function act(s, seat, a) {
     if (s.phase !== 'setting' || seat !== s.setter) return 'Not your turn';
     const cup = s.cups[a.cup], c = cup && cup.slots[seat];
     if (!c || !s.placedThisTurn.includes(c.id)) return 'Card is locked in';
+    if (isStrict(s)) return 'No take-backs on Hard';
     s.seats[seat].hand.push(c); cup.slots[seat] = null;
     s.placedThisTurn = s.placedThisTurn.filter(id => id !== c.id);
     return null;
@@ -480,6 +484,8 @@ export function makeView(s, seat, spectator = false) {
     trickster: s.trickster ?? null,
     actor: actorOf(s),
     placedThisTurn: seat === s.setter && !spectator ? [...s.placedThisTurn] : [],
+    strict: isStrict(s),
+    level: s.level || null,
     canFinish: !spectator && s.phase === 'setting' && seat === s.setter && canFinishSetting(s),
     events: s.events.map(e => ({ ...e })),
     seq: s.seq,
