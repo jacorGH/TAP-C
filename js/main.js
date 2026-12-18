@@ -1,11 +1,11 @@
 import { newGame, act as applyAction, makeView, RULES, VARIANTS, ABILITIES, CUP_NAMES, CARD_TYPES, chooserOf, actorOf } from './engine.js';
-import { aiNextAction, PERSONAS, LEVELS, noteRounds } from './ai.js';
+import { aiNextAction, PERSONAS, LEVELS, noteRounds, LEVEL_ORDER, levelFor } from './ai.js';
 import { Trophies, TROPHIES, BACKS, TABLES } from './trophies.js';
 import { Net, cleanCode } from './net.js';
 import { Settings, sfx, buzz, unlockAudio, setVolume, setMuted, setMusic, initWakeLock, initTouchGuards, initServiceWorker, isIOS, isStandalone } from './system.js';
-import { confetti, shake, flash, FX } from './fx.js';
+import { confetti, shake, flash, FX, burst, ring } from './fx.js';
 
-const VERSION = 'v1.5.0';
+const VERSION = 'v1.6.0';
 const $ = (id) => document.getElementById(id);
 const wait = (ms) => new Promise(r => setTimeout(r, ms));
 // Custom icons from the sprite in index.html
@@ -28,11 +28,21 @@ const SAVE_KEY = 'tapc.save.v1';
 const STATS_KEY = 'tapc.stats.v1';
 const PHRASES = ['Cheers!', 'Drink up!', 'Hmm… suspicious', 'Nice bluff!', 'Ouch!', 'Good game'];
 const LEVEL_NOTES = {
+  own: 'Each character plays at their own level, shown by their stars. Barnaby goes easy on you, the Chalice Keeper never does.',
   easy: 'Relaxed. Makes careless mistakes and ignores what\u2019s been played.',
   normal: 'A fair game. Plays sensibly with the odd slip.',
   hard: 'Counts every discard, guards the right cups, never slips. No take-backs: a card you set stays face down.',
   expert: 'Plays like Hard and studies your habits, even between games. No take-backs: a card you set stays face down.',
 };
+// Computer levels: 'own' = each character's default, or one set level for the whole table
+const challenge = () => (Settings.get('challenge') || 'own');
+function seatLevels(personas, pick) {
+  return personas.map(id => id ? levelFor(pick === 'own' || !LEVELS[pick] ? (PERSONAS[id] && PERSONAS[id].level) || 'normal' : pick, PERSONAS[id]) : null);
+}
+function topLevel(levels) { // the hardest computer at the table sets the table rules (no take-backs on Hard+)
+  let best = null; for (const l of levels || []) if (l && (!best || LEVEL_ORDER.indexOf(l) > LEVEL_ORDER.indexOf(best))) best = l; return best || 'normal';
+}
+const starsHTML = (n) => `<span class="stars">${[1, 2, 3, 4].map(k => ico(k <= n ? 'star' : 'star-o')).join('')}</span>`;
 const tw = (ms) => wait(ms * (Settings.get('fast') ? 0.55 : 1) * (G.view && G.view.n > 3 ? 0.72 : 1)); // reveal pacing (quicker at big tables)
 
 // ------------------------------------------------------------------ screens
@@ -40,9 +50,12 @@ let current = 'menu', backTo = 'menu';
 function show(id) {
   document.querySelectorAll('.screen').forEach(s => s.classList.toggle('show', s.id === id));
   current = id;
+  if (id === 'menu' && G.updateReady) { location.reload(); return; }
   if (id === 'menu') refreshMenu();
   if (id === 'game') render(true);
 }
+// A new version arrived: refresh now if we're on the menu, otherwise next time we get there
+document.addEventListener('tapc-updated', () => { G.updateReady = true; if (current === 'menu') location.reload(); else toast('Update ready. It loads at the main menu.', 3000); });
 function toast(msg, ms = 2200) {
   const t = $('toast'); t.textContent = msg; t.classList.add('show');
   clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), ms);
@@ -92,7 +105,9 @@ function startSolo(saved, opts = {}) {
     saved.personas = [null, ...pids];
     saved.persona = pids[0];
     saved.tutorial = !!opts.tutorial;
-    saved.level = opts.tutorial ? 'easy' : opts.level || Settings.get('level') || 'normal';
+    saved.pick = opts.tutorial ? 'easy' : opts.level || challenge();
+    saved.levels = opts.tutorial ? [null, 'easy'] : opts.levels && opts.levels.length === saved.personas.length ? opts.levels : seatLevels(saved.personas, saved.pick);
+    saved.level = topLevel(saved.levels);
     saved._mem = { seq: 0, by: {}, cup: { 0: loadHabits() } }; // Expert's notes on you, from earlier games
   }
   if (!saved.personas) saved.personas = [null, saved.persona || 'barnaby']; // older saves
@@ -118,6 +133,34 @@ function pushState() {
   enqueue({ ...makeView(s, 0), gid: s.gid });
 }
 
+// ---------- the face-off before a new game ----------
+function vsIntro(v) {
+  return new Promise(resolve => {
+    const pids = (G.state && G.state.personas) || [];
+    const lvOf = (seat) => G.state && G.mode !== 'guest' && G.aiSeats.has(seat) ? LEVELS[(G.state.levels && G.state.levels[seat]) || G.state.level] : null;
+    const side = (seat) => {
+      const P = PERSONAS[pids[seat]], L0 = lvOf(seat), mine = seat === v.seat;
+      const cupName = P ? P.cup : ['chalice', 'mojito', 'martini', 'sake', 'wooden', 'chalice'][seat % 6];
+      return `<div class="vs-card" style="--c:${colorOf(seat)}"><img src="${cupImg(cupName)}" alt=""><b>${esc(mine ? 'You' : v.names[seat])}</b>${P && P.title ? `<i>${esc(P.title)}</i>` : ''}${L0 ? `<span class="vs-lv">${starsHTML(L0.stars)}${L0.name}</span>` : ''}</div>`;
+    };
+    const mates = v.players.filter(p => p.seat === v.seat || (v.teams && v.teams[p.seat] === v.teams[v.seat])).map(p => p.seat);
+    const foes = v.players.map(p => p.seat).filter(s => !mates.includes(s));
+    const el = document.createElement('div');
+    el.id = 'vs';
+    el.className = foes.length > 2 ? 'many' : '';
+    el.innerHTML = `<div class="vs-side l">${mates.map(side).join('')}</div><div class="vs-mid"><span>VS</span></div><div class="vs-side r">${foes.map(side).join('')}</div>
+      <div class="vs-foot">${v.n > 2 ? (v.teams ? 'Teams' : 'Tavern Round') + ` · ${v.n} players` : 'They always poison the Chalice'}</div>`;
+    document.body.appendChild(el);
+    sfx.riffle();
+    const t1 = setTimeout(() => { el.classList.add('stamp'); sfx.reveal(); flash('rgba(255,210,120,.35)', 380); }, 380);
+    let done = false;
+    const end = () => { if (done) return; done = true; clearTimeout(t1); clearTimeout(t2); el.classList.add('out'); setTimeout(() => { el.remove(); resolve(); }, 320); };
+    const t2 = setTimeout(end, 1900);
+    el.addEventListener('pointerdown', end);
+    requestAnimationFrame(() => el.classList.add('in'));
+  });
+}
+
 function enqueue(v) { G.queue.push(v); pump(); }
 
 async function pump() {
@@ -134,6 +177,7 @@ async function pump() {
         if ($('sheet').dataset.kind === 'over') closeSheet();
         G.hideHands = v.seq <= 1; // a fresh deal: shuffle and deal on the start event
         resetBoard(); G.view = v; render(true);
+        if (v.seq <= 1 && !v.spectator && !G.tut) { await vsIntro(v); if (ep !== G.epoch) return; }
       }
       const evs = v.events.filter(e => e.seq > G.lastSeq);
       for (const e of evs) {
@@ -172,11 +216,12 @@ function scheduleAI() {
   const seat = actorOf(s);
   if (seat == null || !G.aiSeats.has(seat)) return;
   const P = personaOf(seat);
-  const peekA = aiNextAction(s, seat, P, s.level);
+  const LV = (s.levels && s.levels[seat]) || s.level;
+  const peekA = aiNextAction(s, seat, P, LV);
   const delay = !peekA ? 400 : peekA.type === 'place' ? 520 : (peekA.type === 'mark' || peekA.type === 'assign') ? 650 : peekA.type === 'pickFate' ? 900 : peekA.type === 'ability' ? 700 : 500;
   G.aiTimer = setTimeout(() => {
     if (G.state !== s || G.busy || actorOf(s) !== seat) return;
-    const a = aiNextAction(s, seat, P, s.level);
+    const a = aiNextAction(s, seat, P, LV);
     if (!a) return;
     if (!applyAction(s, seat, a)) {
       if (a.type === 'place' || a.type === 'dose') sfx.place();
@@ -257,10 +302,10 @@ function layout() {
     let cw = (aw - gap * (K - 1)) / K;
     let hcW = Math.min(aw * 0.38, 180);
     let hw = Math.min(aw / 4.6, (aw - gap * 4) / 5 * 1.25);
-    const lab = 20, plab = 16;
+    const lab = 20, plab = 16, CHIP = 26;
     let podW = others.length ? Math.min(hcW, (aw - 6 * (others.length - 1)) / others.length) : 0;
     const topBlock = () => (others.length ? podW * 220 / 328 + plab + 4 : hcW * 220 / 328 + lab);
-    const V = () => topBlock() + (hcW * 220 / 328 + lab) + 1.4 * (cw * 0.84 * 1.49) + cw * 1.49 + hw * 1.49;
+    const V = () => topBlock() + (hcW * 220 / 328 + lab) + CHIP + 1.0 * (cw * 0.84 * 1.49) + cw * 1.49 + hw * 1.49;
     const F = 10 + statusH + 12 + 10 + 14;
     const avail = bottom - top;
     if (V() + F > avail) { const f = (avail - F) / V(); cw *= f; hcW *= f; hw *= f; gap *= f; podW *= f; }
@@ -268,9 +313,9 @@ function layout() {
     Object.assign(o, { gap, cw, ch: cw * 1.49, sw: cw * 0.84, hcW, hcH: hcW * 220 / 328, hw, hh: hw * 1.49, lab, podW, podH: podW * 220 / 328, plab });
     o.sh = o.sw * 1.49;
     o.oppBarY = top + Math.min(spare * 0.05, 10);
-    o.tableY = o.oppBarY + topBlock() + 10 + spare * 0.3;
-    o.cupY = o.tableY + o.sh * 0.7;
-    o.statusY = o.cupY + o.ch + o.sh * 0.7 + 8 + spare * 0.28;
+    o.tableY = o.oppBarY + topBlock() + 6 + spare * 0.3;
+    o.cupY = o.tableY + CHIP;
+    o.statusY = o.cupY + o.ch + o.sh * 1.0 + 8 + spare * 0.28;
     o.handCY = bottom - o.hh / 2 - 6;
     o.myBarY = o.handCY - o.hh / 2 - 16 - o.hcH - lab;
     o.tableCX = (left + right) / 2;
@@ -288,7 +333,7 @@ function layout() {
     let gap = Math.max(4, aw * 0.02);
     let cw = Math.min((aw - gap * (K - 1)) / K, 140);
     let hw = Math.min((aw - gap * 4) / 5, 140);
-    const V = () => cw * 1.49 + 1.4 * cw * 0.84 * 1.49 + hw * 1.49;
+    const V = () => 24 + cw * 1.49 + 1.0 * cw * 0.84 * 1.49 + hw * 1.49;
     const F = statusH + 8 + 14;
     const avail = bottom - top;
     if (V() + F > avail) { const f = (avail - F) / V(); cw *= f; hw *= f; gap *= f; }
@@ -297,8 +342,8 @@ function layout() {
     o.sh = o.sw * 1.49;
     o.tableCX = mx + aw / 2;
     o.tableY = top;
-    o.cupY = o.tableY + o.sh * 0.7;
-    o.statusY = o.cupY + o.ch + o.sh * 0.7 + 4;
+    o.cupY = o.tableY + 24;
+    o.statusY = o.cupY + o.ch + o.sh * 1.0 + 4;
     o.handCY = bottom - o.hh / 2 - 4;
     o.handL = mx; o.handR = right - 52;
     o.oppBarX = left; o.oppBarY = top;
@@ -314,8 +359,14 @@ function layout() {
 
 function cupCX(i) { return L.tableCX + (i - (L.K - 1) / 2) * (L.cw + L.gap); }
 function cupRect(i) { return { x: cupCX(i) - L.cw / 2, y: L.cupY, w: L.cw, h: L.ch }; }
-function slotCenter(i, rel, stack = 0) { // rel: 'me' = below the cup, anything else = above it
-  return rel !== 'me' ? { x: cupCX(i) + stack * L.sw * 0.28, y: L.tableY + L.sh / 2 - stack * 6 } : { x: cupCX(i), y: L.cupY + L.ch - L.sh * 0.3 + L.sh / 2 };
+// Spiked cards tuck under their cup's bottom edge. Mine sits on top of the pile, everyone
+// else's peek out a little lower, each nudged and turned a touch so the pile looks handled.
+function slotCenter(i, rel, stack = 0) {
+  const x = cupCX(i), y = L.cupY + L.ch - L.sh * 0.3 + L.sh / 2;
+  if (rel === 'me') return { x, y, rot: 0 };
+  const k = stack + 1, step = Math.min(L.sh * 0.1, L.sh * 0.3 / Math.max(1, (G.view ? G.view.n : 2) - 1));
+  const j = ((i * 7 + k * 13) % 5) - 2; // steady per-cup jitter, no flicker between renders
+  return { x: x + j * L.sw * 0.035, y: y + k * step, rot: (k % 2 ? -1 : 1) * (3 + Math.abs(j)) };
 }
 // Where a seat sits on screen: 'me', 'opp' (2 players) or 'p<seat>' (a pod, 3+ players)
 function relOf(seat) { const v = G.view; return !v || seat === v.seat ? 'me' : v.n === 2 ? 'opp' : 'p' + seat; }
@@ -409,6 +460,10 @@ function render(instant) {
     if (v.phase === 'trick' && v.trickster === seat) return 'thinking…';
     return '';
   };
+  // a computer's level as little stars, and "thinking" dots while it's their move
+  const isAI = (seat) => G.state && G.mode !== 'guest' && G.aiSeats.has(seat) && !G.tut;
+  const lvTag = (seat) => { if (!isAI(seat)) return ''; const L0 = LEVELS[(G.state.levels && G.state.levels[seat]) || G.state.level] || LEVELS.normal; return `<span class="lvmini" title="${L0.name}">${[1, 2, 3, 4].slice(0, L0.stars).map(() => ico('star')).join('')}</span>`; };
+  const dots = (seat) => (isAI(seat) && v.actor === seat && v.phase !== 'over' ? '<span class="dots"><i></i><i></i><i></i></span>' : '');
   const abilTag = (p) => (p.ability ? `<span class="abil">${ico(p.ability)}${ABILITIES[p.ability].name}${p.used[p.ability] ? ico('check', 'done') : ''}</span>` : '');
   const lethal = (tr) => {
     if (v.rules && v.rules.LETHAL_POISON < 5) {
@@ -430,7 +485,7 @@ function render(instant) {
     putRect(lab, b.label, 6);
     const role = roleOf(seat);
     lab.classList.toggle('turn', !!role);
-    lab.innerHTML = `<span class="dot" style="background:${rel === 'me' ? 'var(--me)' : 'var(--opp)'}"></span><span>${esc(p.name)}</span>${abilTag(p)}<span class="role">${role}</span>`;
+    lab.innerHTML = `<span class="dot" style="background:${rel === 'me' ? 'var(--me)' : 'var(--opp)'}"></span><span>${esc(p.name)}</span>${lvTag(seat)}${abilTag(p)}<span class="role">${role}${role ? dots(seat) : ''}</span>`;
     if (!lab._wired) { lab._wired = true; lab.addEventListener('click', () => abilityInfo(seatOfRel(rel))); }
     const deck = keep(mk('deck-' + rel, 'pile', '<div class="stack"></div><div class="count"></div>'));
     putRect(deck, b.deck, 4);
@@ -462,7 +517,7 @@ function render(instant) {
     const role = roleOf(pd.seat);
     lab.classList.toggle('turn', !!role);
     lab.classList.toggle('out', !!p.out);
-    lab.innerHTML = `<span class="dot" style="background:${colorOf(pd.seat)}"></span><span class="nm">${esc(p.name)}</span>${abilTag(p)}`;
+    lab.innerHTML = `<span class="dot" style="background:${colorOf(pd.seat)}"></span><span class="nm">${esc(p.name)}</span>${lvTag(pd.seat)}${abilTag(p)}${dots(pd.seat)}`;
     if (!lab._wired) { lab._wired = true; lab.addEventListener('click', () => abilityInfo(pd.seat)); }
   }
 
@@ -502,7 +557,7 @@ function render(instant) {
 
     const sc = slotCenter(i, 'me');
     const slot = keep(mk('slot' + i, 'slot'));
-    putRect(slot, { x: sc.x - L.sw / 2, y: sc.y - L.sh / 2, w: L.sw, h: L.sh }, 1);
+    putRect(slot, { x: sc.x - L.sw / 2, y: sc.y - L.sh / 2, w: L.sw, h: L.sh }, 6);
     const open = (iSet || iDose) && !v.cups[i].slots[my];
     slot.classList.toggle('open', open);
     slot.style.pointerEvents = open ? 'auto' : 'none';
@@ -514,6 +569,7 @@ function render(instant) {
       const rel = owner === my && !v.spectator ? 'me' : relOf(owner) === 'me' ? 'opp' : relOf(owner);
       const e = keep(cardEl(c.id, c.t));
       const pos = slotCenter(i, rel === 'me' ? 'me' : 'up', rel === 'me' ? 0 : stack++);
+      e.style.setProperty('--own', colorOf(owner)); e.classList.add('owned');
       const fresh = rel === 'me' && v.placedThisTurn.includes(c.id) && !v.strict;
       const tasted = !!c.tasted;
       e.classList.toggle('down', !fresh && !tasted);
@@ -522,7 +578,7 @@ function render(instant) {
       e.classList.toggle('peeked', rel === 'me' && !fresh && Settings.get('peek') && !(v.rules && v.rules.NO_PEEK) && !v.strict && !v.spectator);
       e.classList.remove('sel');
       if (rel !== 'me') { const a = multi ? trackerCenter(rel) : { ...oppHandAnchor(), w: L.pw * 0.8 }; arrive(e, { x: a.x, y: a.y, w: (a.w || L.podW) * 0.5, rot: 180 }); }
-      put(e, pos.x, pos.y, L.sw, rel === 'me' || tasted ? 0 : 180, 2 + (rel === 'me' ? 0 : Math.min(stack, 4)));
+      put(e, pos.x, pos.y, L.sw, (rel === 'me' || tasted ? 0 : 180) + pos.rot, rel === 'me' ? 7 : 6 - Math.min(stack, 4)); // all under the cup (8)
       e._where = { kind: 'slot', cup: i, rel };
     });
   }
@@ -574,16 +630,22 @@ function render(instant) {
 function renderChip() {
   const v = G.view, c = $('chip');
   const bits = [];
-  if (G.state && G.aiSeats.size && !G.tut) bits.push((LEVELS[G.state.level] || LEVELS.normal).name);
+  let lvHTML = '';
+  if (G.state && G.aiSeats.size && !G.tut) {
+    const ls = [...G.aiSeats].map(i => (G.state.levels && G.state.levels[i]) || G.state.level);
+    const same = ls.every(l => l === ls[0]), L0 = LEVELS[same ? ls[0] : G.state.level] || LEVELS.normal;
+    lvHTML = same ? `${starsHTML(L0.stars)} ${L0.name}` : 'Mixed levels';
+  }
   if (v.teams) bits.push('Teams');
   if (v.match) bits.push(v.n === 2 ? `Best of ${v.match.bestOf} · ${v.match.wins[v.seat]}–${v.match.wins[1 - v.seat]}` : `Best of ${v.match.bestOf} · Game ${v.match.game}`);
   for (const id of (v.rules && v.rules.variants) || []) bits.push(VARIANTS[id].name);
   if (v.spectator) bits.unshift(`Watching${v.watchers > 1 ? ` · ${v.watchers} watching` : ''}`);
   else if (G.mode === 'host' && G.watchers.size) bits.push(`${G.watchers.size} watching`);
   c.classList.toggle('hide', !bits.length);
-  c.innerHTML = (v.spectator ? ico('eye') : '') + esc(bits.join(' · '));
+  c.classList.toggle('hide', !bits.length && !lvHTML);
+  c.innerHTML = (v.spectator ? ico('eye') : '') + lvHTML + (lvHTML && bits.length ? ' · ' : '') + esc(bits.join(' · '));
   // centered in the gap between the opponent's bar and the cups
-  const top = topBlockBottom(), gapMid = (top + L.tableY) / 2;
+  const top = topBlockBottom(), gapMid = (top + L.cupY) / 2;
   c.style.top = Math.max(top + 2, gapMid - 11) + 'px';
   c.style.left = (L.land ? L.tableCX : innerWidth / 2) + 'px';
   c.style.transform = 'translateX(-50%)';
@@ -780,7 +842,9 @@ function wireCard(e) {
       document.querySelectorAll('.card.sel').forEach(x => x.classList.remove('sel'));
     }
     if (st.drag) {
-      put(e, ev.clientX, ev.clientY - L.hh * 0.35, L.hw * 1.08, 0, 60);
+      const vx = ev.clientX - (st.lx ?? ev.clientX); st.lx = ev.clientX;
+      st.tilt = (st.tilt || 0) * 0.75 + Math.max(-16, Math.min(16, vx * 1.6)) * 0.25; // sways with the finger, settles when still
+      put(e, ev.clientX, ev.clientY - L.hh * 0.35, L.hw * 1.12, st.tilt, 60);
       const t = dropTarget(ev.clientX, ev.clientY - L.hh * 0.35);
       document.querySelectorAll('.slot').forEach((s, i) => s.classList.toggle('target', t === i));
     }
@@ -794,7 +858,7 @@ function wireCard(e) {
       e.classList.remove('dragging');
       document.querySelectorAll('.slot.target').forEach(x => x.classList.remove('target'));
       const t = cancel ? null : dropTarget(ev.clientX, ev.clientY - L.hh * 0.35);
-      if (t != null && doAction({ type: canDose() ? 'dose' : 'place', cup: t, card: s.id })) { sfx.place(); buzz(12); }
+      if (t != null && doAction({ type: canDose() ? 'dose' : 'place', cup: t, card: s.id })) { sfx.place(); buzz(12); landPuff(t); }
       else render();
       return;
     }
@@ -819,13 +883,22 @@ function dropTarget(x, y) {
   return best;
 }
 
+// a little puff of table dust where a card lands under a cup
+function landPuff(i) {
+  if (!L) return; const sc = slotCenter(i, 'me');
+  burst(sc.x, sc.y + L.sh * 0.42, { count: 14, colors: ['#e9c46a', '#b08a52', '#f3e2b3'], speed: [0.6, 2.2], gravity: -0.01, size: [1.5, 3], life: [22, 40], jitter: L.sw * 0.4, dir: -Math.PI / 2, spread: 1.4 });
+}
 function placeSel(i) {
   if (!canPlace() || !G.sel) return;
   if (G.view.cups[i].slots[G.view.seat]) { toast('You already have a card there'); return; }
   const id = G.sel; G.sel = null;
-  if (doAction({ type: canDose() ? 'dose' : 'place', cup: i, card: id })) { sfx.place(); buzz(12); }
+  if (doAction({ type: canDose() ? 'dose' : 'place', cup: i, card: id })) { sfx.place(); buzz(12); landPuff(i); }
 }
 
+function spill(i, rot) {
+  const r = cupRect(i), sd = Math.sign(rot) || 1;
+  burst(r.x + r.w / 2 + sd * r.w * 0.5, r.y + r.h * 0.35, { count: 16, colors: [i === 2 ? '#a02424' : '#b07a3a', '#d9a35a', '#7a4a20'], shape: 'drop', speed: [1, 3.2], gravity: 0.3, size: [2, 4], life: [24, 44], dir: Math.PI / 2 + sd * 0.7, spread: 0.6 });
+}
 // Which way a dumped cup leans: the way you tipped it (right if tapped)
 function tiltOf(i) { return (G.tilt && G.tilt[i]) || 45; }
 const TIP = 45, TIP_AT = 22; // full tip, and how far you must tip it to dump
@@ -855,6 +928,7 @@ function wireCup(cup, i) {
       const past = Math.abs(st.rot) >= TIP_AT;
       cup.classList.toggle('will-dump', past);
       if (past && !st.buzzed) { st.buzzed = true; buzz(6); } else if (!past) st.buzzed = false;
+      if (past && Math.random() < 0.35) { const r = rect(), sd = Math.sign(st.rot); burst(r.x + r.w / 2 + sd * r.w * 0.42, r.y + r.h * 0.3, { count: 2, colors: [i === 2 ? '#a02424' : '#b07a3a', '#d9a35a'], shape: 'drop', speed: [0.5, 1.5], gravity: 0.25, size: [2, 3.5], life: [20, 34], dir: Math.PI / 2 + sd * 0.4, spread: 0.3 }); }
     } else if (st.axis === 'y') {   // slide toward a player
       show(Math.max(-L.ch * 0.45, Math.min(L.ch * 0.45, dy)), 0);
     }
@@ -869,7 +943,7 @@ function wireCup(cup, i) {
     if (v.mode === 'tavern') {
       if (s.axis === 'x' && Math.abs(s.rot) >= TIP_AT) {
         (G.tilt ||= {})[i] = Math.sign(s.rot) * TIP;
-        if (doAction({ type: 'assign', cup: i, to: -1 })) { sfx.pour(); buzz(12); } else render();
+        if (doAction({ type: 'assign', cup: i, to: -1 })) { sfx.pour(); buzz(12); spill(i, s.rot); } else render();
       } else if (!s.axis) openAssign(i);
       else render();
       return;
@@ -879,7 +953,7 @@ function wireCup(cup, i) {
     if (s.axis === 'x') {
       if (Math.abs(s.rot) < TIP_AT) { render(); return; }   // not tipped far enough: it rights itself
       (G.tilt ||= {})[i] = Math.sign(s.rot) * TIP;
-      what = 'dump';
+      what = 'dump'; spill(i, s.rot);
     } else if (s.axis === 'y' && dy < -24) what = 'serve';  // toward the setter (they sit at the top)
     else if (s.axis === 'y' && dy > 24) what = 'drink';      // toward me
     else if (s.axis === 'y') { render(); return; }
@@ -1157,7 +1231,7 @@ function gameOver(v) {
     if (!G.tut) newTrophies = Trophies.checkGame({
       solo: G.mode === 'ai', online, win, hp: v.me.hp, ...(G.gstat || {}), matchWon, variants: (v.rules && v.rules.variants) || [],
       persona: G.mode === 'ai' && G.state && !multi ? G.state.persona : null,
-      level: G.mode === 'ai' && G.state ? G.state.level : null,
+      level: G.mode === 'ai' && G.state ? ([...G.aiSeats].every(i => ((G.state.levels && G.state.levels[i]) || G.state.level) === 'expert') ? 'expert' : G.state.level) : null,
     });
     if (G.tut) finishTutorial();
   }
@@ -1188,7 +1262,7 @@ function nextGameOpts(s) {
     variants: (s.rules && s.rules.variants) || [],
     match: cont ? { bestOf: m.bestOf, wins: m.wins, game: m.game + 1 } : m ? { bestOf: m.bestOf, wins: Array(s.n).fill(0), game: 1 } : null,
     first: s.winner == null ? undefined : s.mode === 'classic' ? 1 - s.winner : (s.winner + 1) % s.n, // the loser (or the next seat) goes first
-    teams: !!s.teams, players: s.n, level: s.level,
+    teams: !!s.teams, players: s.n, level: s.pick || s.level, levels: s.levels,
   };
 }
 
@@ -1440,7 +1514,7 @@ function lobbyStatus() {
 
 function hostStart() {
   const pick = readRules($('hostRules'));
-  Settings.set('bestOf', pick.bestOf); Settings.set('variants', pick.variants); Settings.set('timer', pick.timer); Settings.set('players', pick.players); Settings.set('teams', pick.teams); Settings.set('level', pick.level);
+  Settings.set('bestOf', pick.bestOf); Settings.set('variants', pick.variants); Settings.set('timer', pick.timer); Settings.set('players', pick.players); Settings.set('teams', pick.teams); Settings.set('challenge', pick.level);
   const size = pick.teams ? 4 : pick.players;
   G.lobby = G.lobby.slice(0, size - 1);
   const humans = [myName(), ...G.lobby.map(x => x.name)];
@@ -1449,7 +1523,9 @@ function hostStart() {
   G.aiSeats = new Set(names.map((_, i) => i).filter(i => i >= humans.length));
   G.state = newGame(names, undefined, { variants: pick.variants, teams: pick.teams && size === 4, match: pick.bestOf > 1 ? { bestOf: pick.bestOf, wins: Array(size).fill(0), game: 1 } : null });
   G.state.personas = [...Array(humans.length).fill(null), ...pids];
-  G.state.level = pick.level;
+  G.state.pick = pick.level;
+  G.state.levels = seatLevels(G.state.personas, pick.level);
+  G.state.level = topLevel(G.state.levels);
   G.state.gid = Math.random().toString(36).slice(2);
   G.state.turnLimit = pick.timer;
   if (size === 2 && G.peerName) { const fr = friendLine(G.peerName); if (fr) setTimeout(() => toast(fr, 3000), 1500); }
@@ -1464,7 +1540,7 @@ function hostNextGame() {
   const names = s.seats.map(p => p.name), personas = s.personas;
   G.state = newGame(names, o.first, { variants: o.variants, match: o.match, teams: o.teams });
   G.state.personas = personas;
-  G.state.level = s.level;
+  G.state.pick = s.pick; G.state.levels = s.levels; G.state.level = s.level;
   G.state.gid = Math.random().toString(36).slice(2);
   G.state.turnLimit = Settings.get('timer') || 0;
   pushState();
@@ -1521,7 +1597,7 @@ function timerTick() {
   el.classList.toggle('low', left <= 10);
   const acting = v.actor === v.seat;
   if (acting && !v.spectator && left <= 5 && left > 0 && left !== G.lastTickSec) { G.lastTickSec = left; sfx.tick5(); }
-  if (L) { const top = topBlockBottom(); el.style.left = ((L.land ? L.left + L.hcW + 14 : L.left)) + 'px'; el.style.top = Math.max(top + 1, (top + L.tableY) / 2 - 14) + 'px'; }
+  if (L) { const top = topBlockBottom(); el.style.left = ((L.land ? L.left + L.hcW + 14 : L.left)) + 'px'; el.style.top = Math.max(top + 1, (top + L.cupY) / 2 - 14) + "px"; }
   // host enforces
   const s = G.state;
   if (G.mode === 'host' && s && s.deadlineAt && Date.now() > s.deadlineAt + 300 && !G.busy) {
@@ -1626,10 +1702,9 @@ function openPause() {
 // ---------- rules picker (solo setup and host lobby) ----------
 function rulesPickHTML(withTimer, withPlayers = true) {
   const d = Settings.data, on = new Set(d.variants || []);
-  const players = d.players || 2, level = LEVELS[d.level] ? d.level : 'normal';
-  const stars = (n) => `<span class="stars">${[1, 2, 3, 4].map(k => ico(k <= n ? 'star' : 'star-o')).join('')}</span>`;
+  const players = d.players || 2, level = LEVELS[d.challenge] ? d.challenge : 'own';
   return `<h3>Computer challenge</h3>
-    <div class="setting" style="border:0;padding-bottom:4px"><span class="seg level" data-k="level">${Object.entries(LEVELS).map(([id, L]) => `<button data-v="${id}" class="${level === id ? 'on' : ''}">${stars(L.stars)}${L.name}</button>`).join('')}</span></div>
+    <div class="setting" style="border:0;padding-bottom:4px"><span class="seg level" data-k="level"><button data-v="own" class="${level === 'own' ? 'on' : ''}">${ico('crown')}Their own</button>${Object.entries(LEVELS).map(([id, L]) => `<button data-v="${id}" class="${level === id ? 'on' : ''}">${starsHTML(L.stars)}${L.name}</button>`).join('')}</span></div>
     <p class="lvl-note">${LEVEL_NOTES[level]}</p>
     ${withPlayers ? `<h3>Table</h3>
     <div class="setting"><span>Players<small>3 or more plays Tavern Round</small></span><span class="seg" data-k="players">${[2, 3, 4, 5, 6].map(n => `<button data-v="${n}" class="${players === n ? 'on' : ''}">${n}</button>`).join('')}</span></div>
@@ -1659,7 +1734,7 @@ function readRules(box) {
   const seg = (k) => { const b = box.querySelector(`.seg[data-k="${k}"] button.on`); return b ? +b.dataset.v : 0; };
   const teams = !!box.querySelector('[data-flag="teams"].on');
   const lv = box.querySelector('.seg[data-k="level"] button.on');
-  return { level: lv ? lv.dataset.v : 'normal', bestOf: seg('bestOf') || 1, timer: seg('timer'), players: teams ? 4 : seg('players') || 2, teams, variants: [...box.querySelectorAll('[data-variant].on')].map(b => b.dataset.variant) };
+  return { level: lv ? lv.dataset.v : 'own', bestOf: seg('bestOf') || 1, timer: seg('timer'), players: teams ? 4 : seg('players') || 2, teams, variants: [...box.querySelectorAll('[data-variant].on')].map(b => b.dataset.variant) };
 }
 
 // ---------- choose your opponent ----------
@@ -1669,7 +1744,7 @@ function openSetup() {
     const locked = p.locked && !Trophies.keeperOpen();
     return `<button class="persona ${id === sel && !locked ? 'on' : ''} ${locked ? 'locked' : ''}" data-p="${id}">
       <img src="${cupImg(p.cup)}" alt=""><span><b>${locked ? ico('lock') + ' Locked' : esc(p.name)}</b> <i>${esc(locked ? '' : p.title)}</i>${Trophies.beaten(id) ? `<span class="beat">${ico('crown')} BEATEN</span>` : ''}
-      ${locked ? '' : `<span class="ab">${ico(p.ability)}${ABILITIES[p.ability].name}</span>`}<small>${esc(p.blurb)}</small></span></button>`;
+      ${locked ? '' : `<span class="ab">${ico(p.ability)}${ABILITIES[p.ability].name}</span><span class="plv" data-plv="${id}"></span>`}<small>${esc(p.blurb)}</small></span></button>`;
   }).join('');
   $('personaList').innerHTML = list;
   $('personaList').querySelectorAll('.persona').forEach(b => b.onclick = () => {
@@ -1678,7 +1753,12 @@ function openSetup() {
     $('personaList').querySelectorAll('.persona').forEach(x => x.classList.toggle('on', x === b)); sfx.pick();
   });
   if (PERSONAS[sel]?.locked && !Trophies.keeperOpen()) Settings.set('persona', 'barnaby');
-  $('soloRules').innerHTML = rulesPickHTML(false, true); wireRulesPick($('soloRules'));
+  $('soloRules').innerHTML = rulesPickHTML(false, true);
+  const stars = () => { // each character's level for the current challenge pick
+    const pick = readRules($('soloRules')).level;
+    $('personaList').querySelectorAll('[data-plv]').forEach(x => { const lv = seatLevels([x.dataset.plv], pick)[0]; x.innerHTML = starsHTML(LEVELS[lv].stars) + LEVELS[lv].name; x.classList.toggle('set', pick !== 'own'); });
+  };
+  wireRulesPick($('soloRules'), stars); stars();
   show('setup');
 }
 
@@ -1791,7 +1871,7 @@ function boot() {
   $('btnSolo').onclick = () => openSetup();
   $('btnStartSolo').onclick = () => {
     const pick = readRules($('soloRules'));
-    Settings.set('bestOf', pick.bestOf); Settings.set('variants', pick.variants); Settings.set('players', pick.players); Settings.set('teams', pick.teams); Settings.set('level', pick.level);
+    Settings.set('bestOf', pick.bestOf); Settings.set('variants', pick.variants); Settings.set('players', pick.players); Settings.set('teams', pick.teams); Settings.set('challenge', pick.level);
     try { localStorage.removeItem(SAVE_KEY); } catch (_) {}
     startSolo(null, { persona: Settings.get('persona'), bestOf: pick.bestOf, variants: pick.variants, players: pick.players, teams: pick.teams, level: pick.level });
   };

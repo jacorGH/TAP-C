@@ -191,6 +191,8 @@ export const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navi
 
 export function initServiceWorker() {
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    const had = !!navigator.serviceWorker.controller; // first visit: nothing to refresh
+    navigator.serviceWorker.register('sw.js').then(r => { r.update && r.update().catch(() => {}); }).catch(() => {});
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) document.dispatchEvent(new Event('tapc-updated')); });
   }
 }

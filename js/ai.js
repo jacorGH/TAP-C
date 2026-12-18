@@ -83,32 +83,32 @@ function cupValue(s, me, i, drinker, willTick) {
 // The computer characters. w = how much they like placing each card; noise = how sloppy their choices are.
 export const PERSONAS = {
   barnaby: {
-    name: 'Barnaby', title: 'the Barkeep', cup: 'wooden', ability: 'taster', w: {},
+    name: 'Barnaby', title: 'the Barkeep', cup: 'wooden', ability: 'taster', level: 'easy', w: {},
     blurb: 'Pours a fair drink. Mostly.',
     quips: { hi: ['Welcome in! First round is on me.'], youHurt: ['Drink up!', 'House special.', 'Should have dumped that one.'], meHurt: ['Ouch! Who mixed this?', 'Well played.'], meGood: ['Ahh, refreshing.'], win: ['Good game! Same time tomorrow?'], lose: ['Well played. Drinks are on me.'] },
   },
   aldous: {
-    name: 'Brother Aldous', title: 'the Gentle', cup: 'sake', ability: 'monk', w: { heal: 3.5, purify: 3, antidote: 2.5, acid: 1, poison: 1, placebo: 2.5 },
+    name: 'Brother Aldous', title: 'the Gentle', cup: 'sake', ability: 'monk', level: 'normal', w: { heal: 3.5, purify: 3, antidote: 2.5, acid: 1, poison: 1, placebo: 2.5 },
     blurb: 'Kind and forgiving. Loves Heal and Purify.',
     quips: { hi: ['Peace be with you, friend.'], youHurt: ['Oh dear. I am so sorry.', 'Forgive me.'], meHurt: ['A lesson in humility.', 'Bless you anyway.'], meGood: ['A gift!'], win: ['A fair contest. Bless you.'], lose: ['Well earned, friend.'] },
   },
   magnus: {
-    name: 'Mad Magnus', title: 'the Reckless', cup: 'mojito', ability: 'brute', w: { acid: 8, poison: 2, placebo: 1.5, purify: 0.6, heal: 0.8, antidote: 0.5 },
+    name: 'Mad Magnus', title: 'the Reckless', cup: 'mojito', ability: 'brute', level: 'hard', w: { acid: 8, poison: 2, placebo: 1.5, purify: 0.6, heal: 0.8, antidote: 0.5 },
     blurb: 'Throws Acid at everything. Thinks later.',
     quips: { hi: ['ACID FOR EVERYONE!'], youHurt: ['HA! Sizzle!', 'Burns, does it?'], meHurt: ['Worth it!', 'GAH!'], meGood: ['More!'], win: ['MAGNUS WINS!'], lose: ['Again! AGAIN!'] },
   },
   nightshade: {
-    name: 'Lady Nightshade', title: 'the Poisoner', cup: 'martini', ability: 'poisoner', w: { poison: 7, acid: 2.5, placebo: 2, purify: 1, heal: 0.8 },
+    name: 'Lady Nightshade', title: 'the Poisoner', cup: 'martini', ability: 'poisoner', level: 'hard', w: { poison: 7, acid: 2.5, placebo: 2, purify: 1, heal: 0.8 },
     blurb: 'Poison is her love language. Plays sharp.',
     quips: { hi: ['Shall we have a drink, darling?'], youHurt: ['Mmm. Savor it.', 'You look a little pale.'], meHurt: ['How rude.', 'Clever. For now.'], meGood: ['Delicious.'], win: ['Sweet dreams, darling.'], lose: ['Impressive. I hate it.'] },
   },
   hazel: {
-    name: 'Mother Hazel', title: 'the Herbalist', cup: 'sake', ability: 'alchemist', w: { antidote: 2.5, heal: 2, poison: 3, placebo: 2.4 },
+    name: 'Mother Hazel', title: 'the Herbalist', cup: 'sake', ability: 'alchemist', level: 'normal', w: { antidote: 2.5, heal: 2, poison: 3, placebo: 2.4 },
     blurb: 'Knows every herb. Cures herself, poisons you.',
     quips: { hi: ['Sit, dearie. Have some tea.'], youHurt: ['Bitter herbs, dearie.', 'Should have asked first.'], meHurt: ['Ooh, nasty brew.', 'Hm. Well done.'], meGood: ['Lovely.'], win: ['Off you go, dearie.'], lose: ['Clever thing, aren\u2019t you.'] },
   },
   keeper: {
-    name: 'The Chalice Keeper', title: '', cup: 'chalice', ability: 'trickster', minLevel: 'hard', chalice: true, locked: true, w: { poison: 4, acid: 3.5, placebo: 2 },
+    name: 'The Chalice Keeper', title: '', cup: 'chalice', ability: 'trickster', level: 'expert', minLevel: 'hard', chalice: true, locked: true, w: { poison: 4, acid: 3.5, placebo: 2 },
     blurb: 'Beat the other four to unlock. They always poison the Chalice.',
     quips: { hi: ['The Chalice awaits.'], youHurt: ['They always poison the Chalice.', 'As foretold.'], meHurt: ['Interesting.'], meGood: ['The Chalice provides.'], win: ['The Chalice remains mine.'], lose: ['The Chalice… is yours.'] },
   },
@@ -117,6 +117,7 @@ export const PERSONAS = {
 const asPersona = (p) => (typeof p === 'string' || !p ? PERSONAS.barnaby : p);
 const ORDER = ['easy', 'normal', 'hard', 'expert'];
 // the level a character actually plays at (the Chalice Keeper never plays below Hard)
+export const LEVEL_ORDER = ['easy', 'normal', 'hard', 'expert'];
 export function levelFor(level, persona) { const min = persona && persona.minLevel; return min && ORDER.indexOf(min) > ORDER.indexOf(level) ? min : LEVELS[level] ? level : 'normal'; }
 
 export function aiNextAction(s, me, persona = 'barnaby', level) {
