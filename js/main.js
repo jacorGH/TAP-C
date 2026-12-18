@@ -5,7 +5,7 @@ import { Net, cleanCode } from './net.js';
 import { Settings, sfx, buzz, unlockAudio, setVolume, setMuted, setMusic, initWakeLock, initTouchGuards, initServiceWorker, isIOS, isStandalone } from './system.js';
 import { confetti, shake, flash, FX, burst, ring } from './fx.js';
 
-const VERSION = 'v1.6.0';
+const VERSION = 'v1.6.1';
 const $ = (id) => document.getElementById(id);
 const wait = (ms) => new Promise(r => setTimeout(r, ms));
 // Custom icons from the sprite in index.html
@@ -302,10 +302,10 @@ function layout() {
     let cw = (aw - gap * (K - 1)) / K;
     let hcW = Math.min(aw * 0.38, 180);
     let hw = Math.min(aw / 4.6, (aw - gap * 4) / 5 * 1.25);
-    const lab = 20, plab = 16, CHIP = 26;
+    const lab = 20, plab = 16;
     let podW = others.length ? Math.min(hcW, (aw - 6 * (others.length - 1)) / others.length) : 0;
     const topBlock = () => (others.length ? podW * 220 / 328 + plab + 4 : hcW * 220 / 328 + lab);
-    const V = () => topBlock() + (hcW * 220 / 328 + lab) + CHIP + 1.0 * (cw * 0.84 * 1.49) + cw * 1.49 + hw * 1.49;
+    const V = () => topBlock() + (hcW * 220 / 328 + lab) + 1.4 * (cw * 0.84 * 1.49) + cw * 1.49 + hw * 1.49;
     const F = 10 + statusH + 12 + 10 + 14;
     const avail = bottom - top;
     if (V() + F > avail) { const f = (avail - F) / V(); cw *= f; hcW *= f; hw *= f; gap *= f; podW *= f; }
@@ -313,9 +313,9 @@ function layout() {
     Object.assign(o, { gap, cw, ch: cw * 1.49, sw: cw * 0.84, hcW, hcH: hcW * 220 / 328, hw, hh: hw * 1.49, lab, podW, podH: podW * 220 / 328, plab });
     o.sh = o.sw * 1.49;
     o.oppBarY = top + Math.min(spare * 0.05, 10);
-    o.tableY = o.oppBarY + topBlock() + 6 + spare * 0.3;
-    o.cupY = o.tableY + CHIP;
-    o.statusY = o.cupY + o.ch + o.sh * 1.0 + 8 + spare * 0.28;
+    o.tableY = o.oppBarY + topBlock() + 10 + spare * 0.3;
+    o.cupY = o.tableY + o.sh * 0.7;
+    o.statusY = o.cupY + o.ch + o.sh * 0.7 + 8 + spare * 0.28;
     o.handCY = bottom - o.hh / 2 - 6;
     o.myBarY = o.handCY - o.hh / 2 - 16 - o.hcH - lab;
     o.tableCX = (left + right) / 2;
@@ -333,7 +333,7 @@ function layout() {
     let gap = Math.max(4, aw * 0.02);
     let cw = Math.min((aw - gap * (K - 1)) / K, 140);
     let hw = Math.min((aw - gap * 4) / 5, 140);
-    const V = () => 24 + cw * 1.49 + 1.0 * cw * 0.84 * 1.49 + hw * 1.49;
+    const V = () => cw * 1.49 + 1.4 * cw * 0.84 * 1.49 + hw * 1.49;
     const F = statusH + 8 + 14;
     const avail = bottom - top;
     if (V() + F > avail) { const f = (avail - F) / V(); cw *= f; hw *= f; gap *= f; }
@@ -342,8 +342,8 @@ function layout() {
     o.sh = o.sw * 1.49;
     o.tableCX = mx + aw / 2;
     o.tableY = top;
-    o.cupY = o.tableY + 24;
-    o.statusY = o.cupY + o.ch + o.sh * 1.0 + 4;
+    o.cupY = o.tableY + o.sh * 0.7;
+    o.statusY = o.cupY + o.ch + o.sh * 0.7 + 4;
     o.handCY = bottom - o.hh / 2 - 4;
     o.handL = mx; o.handR = right - 52;
     o.oppBarX = left; o.oppBarY = top;
@@ -359,14 +359,13 @@ function layout() {
 
 function cupCX(i) { return L.tableCX + (i - (L.K - 1) / 2) * (L.cw + L.gap); }
 function cupRect(i) { return { x: cupCX(i) - L.cw / 2, y: L.cupY, w: L.cw, h: L.ch }; }
-// Spiked cards tuck under their cup's bottom edge. Mine sits on top of the pile, everyone
-// else's peek out a little lower, each nudged and turned a touch so the pile looks handled.
+// Spiked cards tuck under the cup: mine peek out below it on my side, everyone else's peek
+// out above it on theirs. Extra cards in one cup (Tavern) fan a little to the side, each
+// turned a touch so the pile looks handled.
 function slotCenter(i, rel, stack = 0) {
-  const x = cupCX(i), y = L.cupY + L.ch - L.sh * 0.3 + L.sh / 2;
-  if (rel === 'me') return { x, y, rot: 0 };
-  const k = stack + 1, step = Math.min(L.sh * 0.1, L.sh * 0.3 / Math.max(1, (G.view ? G.view.n : 2) - 1));
-  const j = ((i * 7 + k * 13) % 5) - 2; // steady per-cup jitter, no flicker between renders
-  return { x: x + j * L.sw * 0.035, y: y + k * step, rot: (k % 2 ? -1 : 1) * (3 + Math.abs(j)) };
+  if (rel === 'me') return { x: cupCX(i), y: L.cupY + L.ch - L.sh * 0.3 + L.sh / 2, rot: 0 };
+  const j = ((i * 7 + stack * 13) % 5) - 2; // steady per-cup jitter, no flicker between renders
+  return { x: cupCX(i) + stack * L.sw * 0.22 + j * L.sw * 0.02, y: L.cupY + L.sh * 0.3 - L.sh / 2 - stack * 5, rot: stack ? (stack % 2 ? 4 : -3) + j : j * 0.8 };
 }
 // Where a seat sits on screen: 'me', 'opp' (2 players) or 'p<seat>' (a pod, 3+ players)
 function relOf(seat) { const v = G.view; return !v || seat === v.seat ? 'me' : v.n === 2 ? 'opp' : 'p' + seat; }
@@ -595,11 +594,11 @@ function render(instant) {
     const e = keep(cardEl(c.id, c.t));
     if (e._new) { arrive(e, { x: deckB.x + deckB.w / 2, y: deckB.y + deckB.h / 2, w: L.pw }); }
     e.style.transitionDelay = G.dealStagger ? (i * 0.17) + 's' : '';
-    e.classList.remove('down', 'fresh', 'peeked', 'tasted');
+    e.classList.remove('down', 'fresh', 'peeked', 'tasted', 'owned');
     e.classList.toggle('sel', G.sel === c.id);
     const off = i - (nh - 1) / 2;
     const lift = G.sel === c.id ? -L.hh * 0.16 : 0;
-    if (!e.classList.contains('dragging')) put(e, x0 + i * stride, L.handCY + Math.abs(off) * off * 0.6 + lift + (active ? 0 : L.hh * 0.06), L.hw, off * 2.2, 10 + i);
+    if (!e.classList.contains('dragging')) put(e, x0 + i * stride, L.handCY + off * off * L.hh * 0.011 + lift + (active ? 0 : L.hh * 0.06), L.hw, off * 2.4, 10 + i);
     e._where = { kind: 'hand' };
   });
 
@@ -645,7 +644,7 @@ function renderChip() {
   c.classList.toggle('hide', !bits.length && !lvHTML);
   c.innerHTML = (v.spectator ? ico('eye') : '') + lvHTML + (lvHTML && bits.length ? ' · ' : '') + esc(bits.join(' · '));
   // centered in the gap between the opponent's bar and the cups
-  const top = topBlockBottom(), gapMid = (top + L.cupY) / 2;
+  const top = topBlockBottom(), gapMid = (top + L.tableY) / 2;
   c.style.top = Math.max(top + 2, gapMid - 11) + 'px';
   c.style.left = (L.land ? L.tableCX : innerWidth / 2) + 'px';
   c.style.transform = 'translateX(-50%)';
@@ -1597,7 +1596,7 @@ function timerTick() {
   el.classList.toggle('low', left <= 10);
   const acting = v.actor === v.seat;
   if (acting && !v.spectator && left <= 5 && left > 0 && left !== G.lastTickSec) { G.lastTickSec = left; sfx.tick5(); }
-  if (L) { const top = topBlockBottom(); el.style.left = ((L.land ? L.left + L.hcW + 14 : L.left)) + 'px'; el.style.top = Math.max(top + 1, (top + L.cupY) / 2 - 14) + "px"; }
+  if (L) { const top = topBlockBottom(); el.style.left = ((L.land ? L.left + L.hcW + 14 : L.left)) + 'px'; el.style.top = Math.max(top + 1, (top + L.tableY) / 2 - 14) + "px"; }
   // host enforces
   const s = G.state;
   if (G.mode === 'host' && s && s.deadlineAt && Date.now() > s.deadlineAt + 300 && !G.busy) {
