@@ -19,8 +19,9 @@ const R = (a, b) => a + Math.random() * (b - a);
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
 
 // shape: dot | plus | bubble | spark | drop | square | star
+const calm = () => document.documentElement.dataset.motion === 'reduced'; // the Reduced motion setting
 export function burst(x, y, o = {}) {
-  const n = o.count || 20;
+  const n = Math.ceil((o.count || 20) * (calm() ? 0.3 : 1));
   for (let i = 0; i < n; i++) {
     const ang = o.dir != null ? o.dir + R(-o.spread || -0.6, o.spread || 0.6) : R(0, Math.PI * 2);
     const sp = R(o.speed?.[0] ?? 1, o.speed?.[1] ?? 4);
@@ -42,6 +43,7 @@ export function ring(x, y, color = '#fff', max = 120, width = 6) {
 }
 // gold confetti falling from the top
 export function confetti(n = 140) {
+  if (calm()) n = Math.ceil(n * 0.25);
   const cols = ['#e9c46a', '#f7e09a', '#ff7a6b', '#59b8ff', '#7dff9a', '#c39bff'];
   for (let i = 0; i < n; i++) {
     parts.push({ x: R(0, innerWidth), y: R(-innerHeight * 0.4, -10), vx: R(-1, 1), vy: R(1.5, 4), g: 0.03, drag: 0.995, life: 0, max: R(160, 260), size: R(4, 8), color: pick(cols), shape: 'square', rot: R(0, 6.28), vr: R(-0.25, 0.25), wob: R(0, 6.28) });
@@ -85,6 +87,7 @@ function tick() {
 
 // Shake the table. Strength 1..3
 export function shake(el, strength = 1) {
+  if (calm()) return;
   el.classList.remove('shake1', 'shake2', 'shake3');
   el.getBoundingClientRect();
   el.classList.add('shake' + Math.max(1, Math.min(3, strength)));
@@ -93,6 +96,7 @@ export function shake(el, strength = 1) {
 
 // A quick colored glow around the edges of the screen
 export function flash(color, ms = 600) {
+  if (calm()) { color = color.replace(/[\d.]+\)$/, (a) => Math.min(+a.slice(0, -1), 0.3) + ')'); }
   const f = document.createElement('div');
   f.className = 'flash';
   f.style.setProperty('--c', color);

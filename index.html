@@ -63,10 +63,11 @@
         <button class="btn gold hide" id="btnContinue">Continue game</button>
         <button class="btn gold hide" id="btnTutorial">New here? Play the tutorial</button>
         <button class="btn gold" id="btnSolo">Play the Computer</button>
+        <button class="btn ladder-btn" id="btnLadder"><svg class="ico"><use href="#i-crown"/></svg>Tavern Ladder<small id="ladderMenuNote"></small></button>
         <button class="btn" id="btnFriend">Play a Friend</button>
         <button class="btn" id="btnRules">How to Play</button>
-        <button class="btn" id="btnTrophies">Trophies</button>
-        <button class="btn ghost" id="btnSettings">Settings</button>
+        <div class="row2"><button class="btn" id="btnTrophies">Trophies</button><button class="btn" id="btnGallery">Card Gallery</button></div>
+        <div class="row2"><button class="btn ghost" id="btnSettings">Settings</button><button class="btn ghost" id="btnAbout">About</button></div>
       </div>
       <p class="foot">© 2026 Jacob Cooper · JustForFunGames · <span id="ver"></span></p>
     </div>
@@ -88,6 +89,8 @@
       <div id="lobbyHost" class="hide">
         <p class="muted center">Your game code</p>
         <div class="big-code" id="hostCode">····</div>
+        <button class="qr hide" id="hostQR" aria-label="Show QR code bigger"></button>
+        <p class="muted center small hide" id="hostQRNote">Friend in the room? They scan this with their camera.</p>
         <button class="btn gold" id="btnInvite">Text an invite</button>
         <button class="btn ghost" id="btnCopy">Copy link</button>
         <p class="muted center" id="hostStatus">Waiting for your friend…</p>
@@ -113,6 +116,52 @@
     </div>
   </section>
 
+  <!-- TAVERN LADDER -->
+  <section id="ladder" class="screen">
+    <header class="bar"><button class="icon-btn" data-back aria-label="Back"><svg class="ico"><use href="#i-back"/></svg></button><h2>Tavern Ladder</h2><span></span></header>
+    <div class="panel scroll">
+      <p class="muted center" id="ladderProgress"></p>
+      <div id="ladderMap" class="ladder-map"></div>
+      <button class="btn gold" id="btnClimb">Climb</button>
+    </div>
+  </section>
+
+  <!-- CARD GALLERY -->
+  <section id="gallery" class="screen">
+    <header class="bar"><button class="icon-btn" data-back aria-label="Back"><svg class="ico"><use href="#i-back"/></svg></button><h2>Card Gallery</h2><span></span></header>
+    <div class="panel scroll">
+      <p class="muted center">Tap anything for a closer look.</p>
+      <h3 class="pick-h">The cards</h3><div id="galleryCards" class="gallery-grid"></div>
+      <h3 class="pick-h">The cups</h3><div id="galleryCups" class="gallery-cups"></div>
+      <h3 class="pick-h">The regulars</h3><div id="galleryChars" class="gallery-chars"></div>
+    </div>
+  </section>
+
+  <!-- ABOUT -->
+  <section id="about" class="screen">
+    <header class="bar"><button class="icon-btn" data-back aria-label="Back"><svg class="ico"><use href="#i-back"/></svg></button><h2>About</h2><span></span></header>
+    <div class="panel scroll about">
+      <div class="logo-card small"><img class="deckart" src="img/back.webp" alt=""></div>
+      <h1 class="title">TAP-C</h1>
+      <p class="subtitle">They Always Poison the Chalice</p>
+      <p class="center muted" id="aboutVer"></p>
+      <h3>Made by</h3>
+      <p>A card game by <b>Jacob Cooper</b>, first played around a kitchen table years ago and rebuilt for phones.<br>Published by <b>JustForFunGames</b>.</p>
+      <p>Questions or ideas? <a href="mailto:jacoblc22@gmail.com">jacoblc22@gmail.com</a></p>
+      <h3>Your privacy</h3>
+      <ul>
+        <li>No accounts, no ads, no tracking, no analytics.</li>
+        <li>Your settings, trophies, stats and saved game stay on this device.</li>
+        <li>Online games connect phones directly to each other. To find each other they use the free PeerJS service, which sees the 4-letter game code. Only names, moves and chat are sent, and only to the players and watchers in your game.</li>
+        <li>Nothing is collected from children or anyone else.</li>
+      </ul>
+      <p><a href="privacy.html" target="_blank" rel="noopener">Full privacy policy</a></p>
+      <h3>Thanks</h3>
+      <p class="small">Built with <b>PeerJS</b> (MIT license) for online play and <b>qrcode-generator</b> by Kazuhiko Arase (MIT license) for invite codes. Sound and music are made by the game itself.</p>
+      <p class="small muted">© 2026 Jacob Cooper. All rights reserved.</p>
+    </div>
+  </section>
+
   <!-- TROPHIES -->
   <section id="trophies" class="screen">
     <header class="bar"><button class="icon-btn" data-back aria-label="Back"><svg class="ico"><use href="#i-back"/></svg></button><h2>Trophies</h2><span></span></header>
@@ -121,6 +170,7 @@
       <div id="trophyList" class="trophy-list"></div>
       <h3 class="pick-h">Card backs</h3><div id="backPick" class="cosmetic-pick"></div>
       <h3 class="pick-h">Tables</h3><div id="tablePick" class="cosmetic-pick"></div>
+      <h3 class="pick-h">Cups</h3><div id="cupPick" class="cosmetic-pick"></div>
     </div>
   </section>
 
@@ -131,13 +181,13 @@
       <button class="btn gold" id="btnRulesTutorial">Play the tutorial</button>
       <p class="lead">Five cups sit between you. Take turns spiking them, then let your opponent decide who drinks what. First to run out of health, or to reach 5 poison, loses.</p>
       <h3>1. Spike the cups</h3>
-      <p>On your turn you draw up to 7 cards, then put one card face down by every cup on your side that's empty. Drag a card to a cup, or tap a card and then tap a cup. Tap a card you just placed to take it back. Press <b>Done</b> when every cup has one.</p>
+      <p>On your turn you draw up to 7 cards, then put one card face down by every cup on your side that's empty. Drag a card to a cup, or tap a card and then tap a cup. Tap a card you just placed to take it back (not against Hard or Expert computers: there, a card is final). Press <b>Done</b> when every cup has one.</p>
       <h3>2. Your opponent picks your fate</h3>
       <p>They choose 3 of the 5 cups:</p>
       <ul>
         <li><b>Swipe a cup toward the player whose turn it is</b>: they drink it.</li>
         <li><b>Swipe a cup toward yourself</b>: you drink it.</li>
-        <li><b>Tap a cup</b>: it's dumped out (tilted). Nobody drinks it.</li>
+        <li><b>Tip a cup sideways</b> (or tap it): it's dumped out. Nobody drinks it.</li>
       </ul>
       <p>The cards in those three cups are revealed and take effect. The other two cups keep their cards for the next turn. Then you swap roles.</p>
       <h3>The cards</h3>
@@ -198,6 +248,7 @@
   <div id="a2hs" class="hide"><div><b>Play full screen:</b> tap <svg class="ico share-ico"><use href="#i-share"/></svg> Share, then <b>Add to Home Screen</b>.</div><button class="icon-btn" id="a2hsClose" aria-label="Close"><svg class="ico"><use href="#i-close"/></svg></button></div>
 </div>
 <script src="vendor/peerjs.min.js"></script>
+<script src="vendor/qrcode.js"></script>
 <script type="module" src="js/main.js"></script>
 </body>
 </html>

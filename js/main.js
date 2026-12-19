@@ -1,11 +1,13 @@
 import { newGame, act as applyAction, makeView, RULES, VARIANTS, ABILITIES, CUP_NAMES, CARD_TYPES, chooserOf, actorOf } from './engine.js';
 import { aiNextAction, PERSONAS, LEVELS, noteRounds, LEVEL_ORDER, levelFor } from './ai.js';
-import { Trophies, TROPHIES, BACKS, TABLES } from './trophies.js';
+import { Trophies, TROPHIES, BACKS, TABLES, CUPS } from './trophies.js';
 import { Net, cleanCode } from './net.js';
 import { Settings, sfx, buzz, unlockAudio, setVolume, setMuted, setMusic, initWakeLock, initTouchGuards, initServiceWorker, isIOS, isStandalone } from './system.js';
 import { confetti, shake, flash, FX, burst, ring } from './fx.js';
+import { portrait, hasPortrait, trackerFace, EMOTES } from './portraits.js';
+import { LADDER, Ladder } from './ladder.js';
 
-const VERSION = 'v1.6.1';
+const VERSION = 'v1.7.0';
 const $ = (id) => document.getElementById(id);
 const wait = (ms) => new Promise(r => setTimeout(r, ms));
 // Custom icons from the sprite in index.html
@@ -19,6 +21,29 @@ const CARD_INFO = {
   heal: ['Heal', 'Restores 2 health (up to 5).'],
   purify: ['Purify', 'Cancels every other card in this cup.'],
   placebo: ['Placebo', 'Does nothing. Perfect for bluffing.'],
+};
+const CARD_FLAVOR = {
+  acid: 'Strips the varnish off tables, and the smile off faces.',
+  poison: 'Slow, patient, and always working on someone else’s turn.',
+  antidote: 'Tastes of mint and regret. Every drop of poison, gone.',
+  heal: 'A good stiff drink, in the medicinal sense.',
+  purify: 'Whatever else went in this cup, it never happened.',
+  placebo: 'Does absolutely nothing. That’s the whole trick.',
+};
+const CUP_LORE = {
+  martini: ['The Martini', 'Elegant, shallow, and easy to spike.'],
+  mojito: ['The Mojito', 'The mint hides a multitude of sins.'],
+  chalice: ['The Chalice', 'They always poison the Chalice. Almost always.'],
+  sake: ['The Sake Bowl', 'Wide and flat, nowhere to hide. In theory.'],
+  wooden: ['The Tankard', 'Nobody suspects the humble tankard.'],
+};
+// What every card has done for you (and to you), for the gallery
+const CARDS_KEY = 'tapc.cards.v1';
+const CardStats = {
+  d: (() => { try { return Object.assign({ set: {}, drunk: {}, saved: {}, sunk: {}, landed: {} }, JSON.parse(localStorage.getItem(CARDS_KEY) || '{}')); } catch (_) { return { set: {}, drunk: {}, saved: {}, sunk: {}, landed: {} }; } })(),
+  add(kind, t) { this.d[kind][t] = (this.d[kind][t] || 0) + 1; try { localStorage.setItem(CARDS_KEY, JSON.stringify(this.d)); } catch (_) {} },
+  get(kind, t) { return this.d[kind][t] || 0; },
+  drankAll() { return CARD_TYPES.every(t => this.d.drunk[t]); },
 };
 const CLIP_X = [0.128, 0.268, 0.418, 0.579, 0.720, 0.884]; // 0..5 on the health tracker art
 const FRIENDS_KEY = 'tapc.friends.v1';
@@ -105,6 +130,7 @@ function startSolo(saved, opts = {}) {
     saved.personas = [null, ...pids];
     saved.persona = pids[0];
     saved.tutorial = !!opts.tutorial;
+    saved.ladder = opts.ladder ?? null;
     saved.pick = opts.tutorial ? 'easy' : opts.level || challenge();
     saved.levels = opts.tutorial ? [null, 'easy'] : opts.levels && opts.levels.length === saved.personas.length ? opts.levels : seatLevels(saved.personas, saved.pick);
     saved.level = topLevel(saved.levels);
@@ -140,8 +166,8 @@ function vsIntro(v) {
     const lvOf = (seat) => G.state && G.mode !== 'guest' && G.aiSeats.has(seat) ? LEVELS[(G.state.levels && G.state.levels[seat]) || G.state.level] : null;
     const side = (seat) => {
       const P = PERSONAS[pids[seat]], L0 = lvOf(seat), mine = seat === v.seat;
-      const cupName = P ? P.cup : ['chalice', 'mojito', 'martini', 'sake', 'wooden', 'chalice'][seat % 6];
-      return `<div class="vs-card" style="--c:${colorOf(seat)}"><img src="${cupImg(cupName)}" alt=""><b>${esc(mine ? 'You' : v.names[seat])}</b>${P && P.title ? `<i>${esc(P.title)}</i>` : ''}${L0 ? `<span class="vs-lv">${starsHTML(L0.stars)}${L0.name}</span>` : ''}</div>`;
+      const pid = personaIdOf(seat);
+      return `<div class="vs-card" style="--c:${colorOf(seat)}"><div class="vs-pic">${pid ? portrait(pid, 'idle') : trackerFace(5, 0, 'grin')}</div><b>${esc(mine ? 'You' : v.names[seat])}</b>${P && P.title ? `<i>${esc(P.title)}</i>` : ''}${L0 ? `<span class="vs-lv">${starsHTML(L0.stars)}${L0.name}</span>` : ''}</div>`;
     };
     const mates = v.players.filter(p => p.seat === v.seat || (v.teams && v.teams[p.seat] === v.teams[v.seat])).map(p => p.seat);
     const foes = v.players.map(p => p.seat).filter(s => !mates.includes(s));
@@ -173,7 +199,7 @@ async function pump() {
       if (v.gid !== G.gid) {
         G.gid = v.gid; G.lastSeq = v.seq > 1 ? v.seq : 0; // resumed or rejoined mid-game: don't replay old events
         G.want = [false, false]; G.log = []; G.lastHp = v.me.hp; $('btnLog').classList.remove('dot');
-        G.gstat = { everPoisoned: false, myPoisonsDrunk: 0, chaliceTrap: false };
+        G.gstat = { everPoisoned: false, myPoisonsDrunk: 0, chaliceTrap: false, lostHp: false };
         if ($('sheet').dataset.kind === 'over') closeSheet();
         G.hideHands = v.seq <= 1; // a fresh deal: shuffle and deal on the start event
         resetBoard(); G.view = v; render(true);
@@ -235,13 +261,17 @@ function scheduleAI() {
 function doAction(a) {
   if (G.busy) return false;
   if (G.mode === 'guest') {
+    const gT = (a.type === 'place' || a.type === 'dose') && G.view ? (G.view.me.handCards.find(c => c.id === a.card) || {}).t : null;
     if (!predict(G.view, a)) return false;
+    if (gT) CardStats.add('set', gT);
     render();
     G.net.send({ type: 'act', a });
     return true;
   }
+  const setT = (a.type === 'place' || a.type === 'dose') && G.view && !G.tut ? (G.view.me.handCards.find(c => c.id === a.card) || {}).t : null;
   const err = applyAction(G.state, me(), a);
   if (err) { toast(err); sfx.error(); return false; }
+  if (setT) CardStats.add('set', setT);
   pushState();
   return true;
 }
@@ -354,6 +384,7 @@ function layout() {
   // piles sit beside (portrait) or under (landscape) each tracker
   o.ph = land ? o.hcH * 0.75 : o.hcH * 0.82;
   o.pw = o.ph * 0.673;
+  if (!land && Settings.get('lefty')) o.myBarX = right - (o.hcW + 20 + 2 * o.pw); // left-handed: buttons left, my bar right
   return o;
 }
 
@@ -395,7 +426,7 @@ function barGeom(rel) {
     deck = { x: x0 + 4, y: py, w: L.pw, h: L.ph };
     disc = { x: x0 + 4 + L.pw + 12, y: py, w: L.pw, h: L.ph };
   }
-  const label = { x: x0, y: y0, w: L.land ? L.hcW : (L.right - x0 - (rel === 'opp' ? 0 : 100)), h: L.lab };
+  const label = { x: x0, y: y0, w: L.land ? L.hcW : (L.right - x0 - (rel === 'opp' || (Settings.get('lefty') && rel === 'me') ? 0 : 100)), h: L.lab };
   return { tr, deck, disc, label };
 }
 function oppHandAnchor() {
@@ -409,7 +440,7 @@ const board = $('board');
 const els = new Map();   // id -> element
 let BW = 60, BH = 90;     // base card size (scaled by transform)
 
-function resetBoard() { board.innerHTML = ''; els.clear(); G.sel = null; G.tilt = {}; board.classList.remove('lost'); $('vigPoison').style.opacity = 0; $('vigHeart').classList.remove('on'); }
+function resetBoard() { board.innerHTML = ''; els.clear(); G.sel = null; G.tilt = {}; G.moods = {}; G.killBlow = null; G.lastSip = {}; heartbeat(false); $('game').classList.remove('slowmo'); board.classList.remove('lost'); $('vigPoison').style.opacity = 0; $('vigHeart').classList.remove('on'); }
 
 function mk(id, cls, html = '') {
   let e = els.get(id);
@@ -476,7 +507,7 @@ function render(instant) {
     const p = rel === 'me' ? v.me : v.opp;
     const seat = p.seat;
     const b = barGeom(rel);
-    const tr = keep(mk('tr-' + rel, 'tracker', '<div class="clip po"></div><div class="clip hp"></div>'));
+    const tr = keep(mk('tr-' + rel, 'tracker', '<div class="face"></div><div class="clip po"></div><div class="clip hp"></div>'));
     putRect(tr, b.tr, 5);
     setTracker(rel, p.hp, p.poison);
     lethal(tr);
@@ -484,7 +515,7 @@ function render(instant) {
     putRect(lab, b.label, 6);
     const role = roleOf(seat);
     lab.classList.toggle('turn', !!role);
-    lab.innerHTML = `<span class="dot" style="background:${rel === 'me' ? 'var(--me)' : 'var(--opp)'}"></span><span>${esc(p.name)}</span>${lvTag(seat)}${abilTag(p)}<span class="role">${role}${role ? dots(seat) : ''}</span>`;
+    lab.innerHTML = `${avatarHTML(seat, rel === 'me' ? 'var(--me)' : 'var(--opp)')}<span>${esc(p.name)}</span>${lvTag(seat)}${abilTag(p)}<span class="role">${role}${role ? dots(seat) : ''}</span>`;
     if (!lab._wired) { lab._wired = true; lab.addEventListener('click', () => abilityInfo(seatOfRel(rel))); }
     const deck = keep(mk('deck-' + rel, 'pile', '<div class="stack"></div><div class="count"></div>'));
     putRect(deck, b.deck, 4);
@@ -503,7 +534,7 @@ function render(instant) {
   // pods: everyone else at a 3-6 player table
   for (const pd of L.pods || []) {
     const p = v.players[pd.seat], rel = 'p' + pd.seat, g = podGeom(pd.seat);
-    const tr = keep(mk('tr-' + rel, 'tracker pod', '<div class="clip po"></div><div class="clip hp"></div><span class="hc"></span>'));
+    const tr = keep(mk('tr-' + rel, 'tracker pod', '<div class="face"></div><div class="clip po"></div><div class="clip hp"></div><span class="hc"></span>'));
     putRect(tr, g.tr, 5);
     setTracker(rel, p.hp, p.poison);
     lethal(tr);
@@ -516,7 +547,7 @@ function render(instant) {
     const role = roleOf(pd.seat);
     lab.classList.toggle('turn', !!role);
     lab.classList.toggle('out', !!p.out);
-    lab.innerHTML = `<span class="dot" style="background:${colorOf(pd.seat)}"></span><span class="nm">${esc(p.name)}</span>${lvTag(pd.seat)}${abilTag(p)}${dots(pd.seat)}`;
+    lab.innerHTML = `${avatarHTML(pd.seat, colorOf(pd.seat))}<span class="nm">${esc(p.name)}</span>${lvTag(pd.seat)}${abilTag(p)}${dots(pd.seat)}`;
     if (!lab._wired) { lab._wired = true; lab.addEventListener('click', () => abilityInfo(pd.seat)); }
   }
 
@@ -655,7 +686,8 @@ function placeButtons() {
   const mb = barGeom('me');
   let pos;
   if (!L.land) {
-    const y0 = mb.tr.y + (L.hcH - 94) / 2, xB = L.right - 44, xA = xB - 48;
+    const lefty = Settings.get('lefty');
+    const y0 = mb.tr.y + (L.hcH - 94) / 2, xB = lefty ? L.left + 48 : L.right - 44, xA = lefty ? L.left : xB - 48;
     pos = { btnChat: [xA, y0], btnLog: [xA, y0 + 50], btnPause: [xB, y0], btnMute: [xB, y0 + 50] };
   } else {
     const x = L.right - 44, yb = L.bottom - 44;
@@ -668,6 +700,65 @@ function placeButtons() {
 function short(n) { n = (n || '').toUpperCase(); return n.length > 8 ? n.slice(0, 7) + '…' : n; }
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
+// ---------- comfort settings ----------
+function applyComfort() {
+  const h = document.documentElement;
+  h.dataset.motion = Settings.get('motion') === 'reduced' ? 'reduced' : 'full';
+  h.classList.toggle('bigtext', !!Settings.get('bigText'));
+  h.classList.toggle('lefty', !!Settings.get('lefty'));
+  h.classList.toggle('cb', !!Settings.get('cbMarks'));
+}
+
+// ---------- living faces ----------
+// The smiley on each health tracker reads that player's health and poison; a quick wince or
+// grin plays over it when something happens. Computer characters also get a drawn portrait
+// by their name that flinches, sickens and gloats along with the game.
+function seatOfRelSafe(rel) { try { return seatOfRel(rel); } catch (_) { return null; } }
+function drawFace(rel) {
+  const tr = els.get('tr-' + rel); if (!tr) return;
+  const f = tr.querySelector('.face'); if (!f) return;
+  const seat = seatOfRelSafe(rel), v = G.view;
+  const p = v && seat != null ? v.players[seat] : null;
+  let mood = tr._faceUntil > Date.now() ? tr._faceMood : null;
+  if (!mood && p && p.out) mood = 'ko';
+  if (!mood && v && v.phase === 'over' && seat != null) mood = (v.winners || []).includes(seat) ? 'joy' : 'ko';
+  const key = (tr._hp ?? 5) + '|' + (tr._po ?? 0) + '|' + mood;
+  if (f._key === key) return;
+  f._key = key; f.innerHTML = trackerFace(tr._hp ?? 5, tr._po ?? 0, mood);
+  f.classList.toggle('shiver', !mood && (tr._hp ?? 5) === 1);
+}
+function faceFor(rel, mood, ms) {
+  const tr = els.get('tr-' + rel); if (!tr) return;
+  tr._faceMood = mood; tr._faceUntil = Date.now() + ms; drawFace(rel);
+  clearTimeout(tr._faceT); tr._faceT = setTimeout(() => drawFace(rel), ms + 20);
+}
+G.moods = {};
+function moodOf(seat) {
+  const v = G.view, m = G.moods[seat];
+  if (m && m.until > Date.now()) return m.mood;
+  const p = v && v.players[seat]; if (!p) return 'idle';
+  if (v.phase === 'over') return (v.winners || []).includes(seat) ? 'happy' : 'ko';
+  if (p.out) return 'ko';
+  if (p.hp <= 1) return 'worried';
+  if (p.poison >= 2) return 'sick';
+  return 'idle';
+}
+function personaIdOf(seat) { const pids = G.state && G.mode !== 'guest' ? G.state.personas : null; const id = pids && pids[seat]; return id && hasPortrait(id) ? id : null; }
+const SEAT_MARKS = ['●', '▲', '■', '◆', '★', '✚'];
+const markOf = (seat) => `<i class="cbm" aria-hidden="true">${SEAT_MARKS[seat % 6]}</i>`;
+function avatarHTML(seat, color) {
+  const id = personaIdOf(seat);
+  if (!id || G.tut && seat === 0) return `<span class="dot" style="background:${color}"></span>${markOf(seat)}`;
+  return `<span class="av" data-av="${seat}" style="--c:${color}">${portrait(id, moodOf(seat))}</span>${markOf(seat)}`;
+}
+function setMood(seat, mood, ms = 1400) {
+  if (!personaIdOf(seat)) return;
+  G.moods[seat] = { mood, until: Date.now() + ms };
+  const paint = () => document.querySelectorAll(`[data-av="${seat}"]`).forEach(x => { x.innerHTML = portrait(personaIdOf(seat), moodOf(seat)); });
+  paint(); clearTimeout(G.moods[seat].t); G.moods[seat].t = setTimeout(paint, ms + 30);
+}
+function moodFor(rel, mood, ms) { const seat = seatOfRelSafe(rel); if (seat != null) setMood(seat, mood, ms); }
+
 function setTracker(rel, hp, poison) {
   const tr = els.get('tr-' + rel);
   if (!tr) return;
@@ -679,9 +770,11 @@ function setTracker(rel, hp, poison) {
     $('vigPoison').style.opacity = poison > 0 && !over ? Math.min(0.5, 0.08 + poison * 0.08) : 0;
     $('vigHeart').classList.toggle('on', hp > 0 && hp <= 2 && !over);
     if (hp <= 2 && hp > 0 && G.lastHp > 2 && !over) sfx.heart();
+    heartbeat(hp === 1 && !over);
     G.lastHp = hp;
     if (poison > 0 && G.gstat) G.gstat.everPoisoned = true;
   }
+  tr._hp = hp; tr._po = poison; drawFace(rel);
   tr.querySelector('.hp').style.left = CLIP_X[Math.max(0, Math.min(5, RULES.MAX_HP - hp))] * 100 + '%';
   tr.querySelector('.po').style.left = CLIP_X[Math.max(0, Math.min(5, poison))] * 100 + '%';
 }
@@ -999,7 +1092,7 @@ function banner(big, small = '') {
   const b = $('banner'); b.innerHTML = esc(big) + (small ? `<small>${esc(small)}</small>` : '');
   b.classList.remove('go'); b.getBoundingClientRect(); b.classList.add('go');
 }
-function hurt(rel) { const t = els.get('tr-' + rel); if (t) { t.classList.remove('hurt'); t.getBoundingClientRect(); t.classList.add('hurt'); } }
+function hurt(rel) { const t = els.get('tr-' + rel); if (t) { t.classList.remove('hurt'); t.getBoundingClientRect(); t.classList.add('hurt'); } faceFor(rel, 'wince', 900); moodFor(rel, 'hurt', 1100); }
 
 async function playEvent(e, v) {
   if (current !== 'game') return;
@@ -1011,7 +1104,9 @@ async function playEvent(e, v) {
     const sub = [];
     if (v.match) sub.push(v.n === 2 ? `Game ${v.match.game} · ${v.match.wins[my]}–${v.match.wins[1 - my]}` : `Game ${v.match.game}`);
     if (v.teams) sub.push('Teams');
-    for (const id of (v.rules && v.rules.variants) || []) sub.push(VARIANTS[id].name);
+    const rung = G.mode === 'ai' && G.state && G.state.ladder != null ? LADDER[G.state.ladder] : null;
+    if (rung) sub.push(rung.place, rung.twist);
+    else for (const id of (v.rules && v.rules.variants) || []) sub.push(VARIANTS[id].name);
     const first = v.spectator ? `${v.names[e.setter]} goes first` : e.setter === my ? 'You go first' : `${v.names[e.setter]} goes first`;
     banner(first, sub.join(' · ') || 'They always poison the Chalice');
     sfx.turn();
@@ -1038,6 +1133,9 @@ async function playEvent(e, v) {
     G.log.unshift({ tick: true, who: you(e.seat), dmg: e.dmg });
     $('btnLog').classList.add('dot');
     setTracker(r, e.hp, G.view.players[e.seat].poison);
+    if (e.seat === my && !v.spectator && G.gstat) G.gstat.lostHp = true;
+    if (e.hp <= 0) G.killBlow = { tick: true, seat: e.seat, dmg: e.dmg };
+    else if (e.hp === 1 && e.hp + e.dmg > 1 && !G.tut) lastSip(e.seat, v);
     await wait(1200);
   } else if (e.kind === 'round') {
     await playRound(e, v);
@@ -1073,10 +1171,70 @@ async function playEvent(e, v) {
     const c = trackerCenter(r); FX.acid(c.x, c.y);
     await wait(1400);
   } else if (e.kind === 'over') {
-    G.view = v; render();
+    G.view = v; render(); heartbeat(false);
     await wait(400);
+    if (G.killBlow && !G.tut && current === 'game') await killReplay(v);
     gameOver(v);
   }
+}
+
+// ---------- big moments ----------
+function heartbeat(on) {
+  if (on && !G.beat) { G.beat = setInterval(() => { if (current !== 'game' || document.hidden) return; sfx.heart(); const h = $('vigHeart'); h.classList.remove('beat'); h.getBoundingClientRect(); h.classList.add('beat'); buzz(15); }, 1150); }
+  else if (!on && G.beat) { clearInterval(G.beat); G.beat = null; $('vigHeart').classList.remove('beat'); }
+}
+// A rubber-stamp slam across the table
+function stampText(text, sub, cls = '') {
+  const el = document.createElement('div');
+  el.className = 'slam ' + cls;
+  el.innerHTML = `<b>${text}</b>${sub ? `<span>${sub}</span>` : ''}`;
+  $('game').appendChild(el);
+  sfx.stamp(); buzz(35); shake(board, 1);
+  setTimeout(() => el.classList.add('out'), 1500);
+  setTimeout(() => el.remove(), 2000);
+}
+function lastSip(seat, v) {
+  if (G.lastSip[seat]) return; G.lastSip[seat] = true;
+  const me = seat === v.seat && !v.spectator;
+  setTimeout(() => stampText('Last sip!', me ? "You're down to one heart" : `${esc(v.names[seat])} is down to one heart`, me ? 'me' : ''), 650);
+}
+// The cup that decides it: the table goes dark, the drums roll, the cards turn slowly
+async function momentOfTruth(r, v, cupName) {
+  const rc = cupRect(r.cup), g = $('game');
+  g.style.setProperty('--sx', (rc.x + rc.w / 2) + 'px'); g.style.setProperty('--sy', (rc.y + rc.h / 2) + 'px');
+  g.classList.add('slowmo');
+  const me = r.seat === v.seat && !v.spectator;
+  banner('Moment of truth', `${me ? 'You drink' : esc(v.names[r.seat]) + ' drinks'} the ${cap(cupName)}`);
+  sfx.drumroll(1.25);
+  await wait(1350);
+}
+// Before the results: an instant replay of the blow that ended it
+function killReplay(v) {
+  const k = G.killBlow; G.killBlow = null;
+  return new Promise(resolve => {
+    const me = k.seat === v.seat && !v.spectator, who = me ? 'You' : esc(v.names[k.seat]);
+    const el = document.createElement('div');
+    el.id = 'replay';
+    const cards = k.tick ? [{ t: 'poison' }] : k.cards;
+    el.innerHTML = `<div class="rp-top"><i class="rec"></i>Replay · The killing blow</div>
+      <div class="rp-scene">${k.tick ? '' : `<img class="rp-cup" src="${cupImg(k.cup)}" alt="">`}
+        <div class="rp-cards">${cards.map(c => `<div class="rp-card"><div class="rp-in"><img class="b" src="img/back.webp" alt=""><img class="f ${c.x ? 'x' : ''}" src="${cardImg(c.t)}" alt=""></div>${c.owner != null ? `<small>${c.owner === v.seat && !v.spectator ? 'yours' : esc(short(v.names[c.owner]))}</small>` : ''}</div>`).join('')}</div></div>
+      <div class="rp-line">${k.tick ? `The poison finished ${me ? 'you' : who} off` : `${who} drank the ${cap(k.cup)}`}</div>
+      <div class="rp-res ${k.tick ? 'pois' : k.cls}">${k.tick ? `−${k.dmg} ${ico('heart')} poison` : k.txt}</div>
+      <div class="rp-hint">Tap to continue</div>`;
+    document.body.appendChild(el);
+    sfx.whoosh();
+    requestAnimationFrame(() => el.classList.add('in'));
+    const flips = [...el.querySelectorAll('.rp-card')];
+    const T = [];
+    flips.forEach((f, i) => T.push(setTimeout(() => { f.classList.add('up'); sfx.flip(); }, 700 + i * 450)));
+    const resAt = 700 + flips.length * 450 + 250;
+    T.push(setTimeout(() => { el.classList.add('hit'); sfx.stamp(); (k.cls === 'pois' || k.tick) ? sfx.poison() : sfx.acid(); buzz(40); }, resAt));
+    let done = false;
+    const end = () => { if (done) return; done = true; T.forEach(clearTimeout); el.classList.add('out'); setTimeout(() => { el.remove(); resolve(); }, 300); };
+    T.push(setTimeout(end, resAt + 2100));
+    setTimeout(() => el.addEventListener('pointerdown', end), 250);
+  });
 }
 
 // What each card did in its cup: cancelled cards get crossed out
@@ -1108,12 +1266,23 @@ async function playRound(e, v) {
   $('statusText').innerHTML = ''; $('btnAction').classList.add('hide');
   $('coach').classList.add('hide');
   const hpNow = G.view.players.map(p => p.hp), poNow = G.view.players.map(p => p.poison);
+  { // which cup knocks someone out? That one gets the slow, dramatic reveal
+    const h = [...hpNow], po = [...poNow], lethal = (v.rules && v.rules.LETHAL_POISON) || RULES.LETHAL_POISON;
+    for (const r of e.results) {
+      if (r.role === 'dump' || r.seat == null || !r.fx) continue;
+      const was = h[r.seat] > 0 && po[r.seat] < lethal;
+      h[r.seat] += r.fx.hp; po[r.seat] += r.fx.poison;
+      if (was && (h[r.seat] <= 0 || po[r.seat] >= lethal)) r._fatal = true;
+    }
+  }
 
   // one cup at a time: the setter's cup, the chooser's cup, then the dumped one
   for (const r of e.results) {
     const cup = els.get('cup' + r.cup);
     const rc = cupRect(r.cup);
     const cards = r.cards.map((c, owner) => c && { c, owner }).filter(Boolean);
+    const big = r._fatal && !G.tut;
+    if (big) await momentOfTruth(r, v, cupNames[r.cup]);
     cup && cup.classList.add('spot');
     sfx.reveal();
     await tw(280);
@@ -1126,10 +1295,10 @@ async function playRound(e, v) {
       el.classList.add('rv', owner === my && !v.spectator ? 'own-me' : 'own-opp');
       if (!el.querySelector('.tag')) { const tg = document.createElement('span'); tg.className = 'tag'; el.appendChild(tg); }
       el.querySelector('.tag').textContent = owner === my && !v.spectator ? 'YOURS' : short(v.names[owner]);
-      setTimeout(() => { el.classList.remove('down'); if (el._pos) put(el, el._pos.cx, el._pos.cy, el._pos.w * 1.08, 0, 9); }, k * 120);
+      setTimeout(() => { el.classList.remove('down'); if (el._pos) put(el, el._pos.cx, el._pos.cy, el._pos.w * (big ? 1.2 : 1.08), 0, 9); if (big) sfx.flip(); }, k * (big ? 520 : 120));
       shown.push({ el, c, owner });
     });
-    await tw(520);
+    await tw(520 + (big ? cards.length * 520 + 300 : 0));
     const fates = cardFates(cards.map(x => x.c.t));
     if (fates.some(Boolean)) {
       sfx.cancel();
@@ -1157,6 +1326,13 @@ async function playRound(e, v) {
     FX.gulp(rc.x + rc.w / 2 + (tc.x - (rc.x + rc.w / 2)) * 0.35, rc.y + (tc.y - (rc.y + rc.h / 2)) * 0.35);
     await tw(200);
     const fx = r.fx, isMe = who === 'me' && !v.spectator;
+    const hpBefore = hpNow[r.seat];
+    if (!G.tut && !v.spectator) cards.forEach(({ c, owner }, k) => {
+      if (fates[k]) return;
+      if (r.seat === my) { CardStats.add('drunk', c.t); if (c.t === 'acid' || c.t === 'poison') CardStats.add('sunk', c.t); else if (c.t !== 'placebo') CardStats.add('saved', c.t); }
+      else if (owner === my && (c.t === 'acid' || c.t === 'poison')) CardStats.add('landed', c.t);
+    });
+    if (r._fatal) G.killBlow = { cup: cupNames[r.cup], cards: cards.map(({ c, owner }, k) => ({ t: c.t, owner, x: fates[k] })), seat: r.seat, txt, cls };
     if (G.gstat && r.seat !== my) { // for trophies: what my cards did to them
       G.gstat.myPoisonsDrunk += cards.filter(({ c, owner }, k) => owner === my && c.t === 'poison' && !fates[k]).length;
       if (cupNames[r.cup] === 'chalice' && fx.poison > 0) G.gstat.chaliceTrap = true;
@@ -1167,13 +1343,14 @@ async function playRound(e, v) {
       if (isMe) flash('rgba(200,245,255,.7)', 500);
     } else {
       if (fx.hp < 0) {
+        if (isMe && G.gstat) G.gstat.lostHp = true;
         bits.push([`−${-fx.hp} ${ico('heart')}`, 'bad']); sfx.acid(); FX.acid(tc.x, tc.y); hurt(who); buzz(isMe ? 60 : 30);
         shake(board, isMe ? (fx.hp <= -3 ? 3 : 2) : 1);
         if (isMe) flash('rgba(255,40,30,.85)', 650);
       }
-      if (fx.hp > 0) { bits.push([`+${fx.hp} ${ico('heart')}`, 'good']); setTimeout(() => sfx.heal(), 60); FX.heal(tc.x, tc.y); if (isMe && !fx.cured) flash('rgba(90,255,140,.6)', 600); }
-      if (fx.cured) { bits.push(['Cured!', 'good']); setTimeout(() => sfx.cure(), 200); FX.cure(tc.x, tc.y); if (isMe) flash('rgba(255,150,220,.6)', 600); }
-      else if (fx.poison > 0) { bits.push([`+${fx.poison} ${ico('skull')}`, 'pois']); setTimeout(() => sfx.poison(), 150); FX.poison(tc.x, tc.y); buzz(25); if (isMe && fx.hp >= 0) flash('rgba(150,80,255,.8)', 700); }
+      if (fx.hp > 0) { bits.push([`+${fx.hp} ${ico('heart')}`, 'good']); setTimeout(() => sfx.heal(), 60); FX.heal(tc.x, tc.y); if (isMe && !fx.cured) flash('rgba(90,255,140,.6)', 600); faceFor(who, 'joy', 1100); moodFor(who, 'happy', 1300); }
+      if (fx.cured) { faceFor(who, 'joy', 1100); moodFor(who, 'happy', 1300); bits.push(['Cured!', 'good']); setTimeout(() => sfx.cure(), 200); FX.cure(tc.x, tc.y); if (isMe) flash('rgba(255,150,220,.6)', 600); }
+      else if (fx.poison > 0) { if (fx.hp >= 0) moodFor(who, 'sick', 1500); bits.push([`+${fx.poison} ${ico('skull')}`, 'pois']); setTimeout(() => sfx.poison(), 150); FX.poison(tc.x, tc.y); buzz(25); if (isMe && fx.hp >= 0) flash('rgba(150,80,255,.8)', 700); }
       if (!bits.length) {
         const types = r.cards.filter(Boolean).map(c => c.t);
         bits.push([types.includes('heal') && types.includes('acid') ? 'Cancelled out' : 'No effect', 'meh']); sfx.nothing(); FX.nothing(tc.x, tc.y);
@@ -1183,9 +1360,12 @@ async function playRound(e, v) {
     hpNow[r.seat] += fx.hp; poNow[r.seat] += fx.poison;
     const hpAfter = hpNow[r.seat], poAfter = poNow[r.seat];
     setTimeout(() => setTracker(who, hpAfter, poAfter), 150);
+    if (big) { setTimeout(() => { shake(board, 3); flash('rgba(255,255,255,.75)', 500); sfx.stamp(); }, 120); }
+    if (hpAfter === 1 && hpBefore > 1 && !G.tut) lastSip(r.seat, v);
     const NOTE = { brute: `${ico('brute')} Brute! +1 damage`, poisoner: `${ico('poisoner')} Poisoner! +1 ${ico('skull')}`, monk: `${ico('monk')} Monk: +1 ${ico('heart')}`, alchemist: `${ico('alchemist')} Alchemist: +1 ${ico('heart')}` };
     (fx.notes || []).forEach((n, k) => floatText(who, NOTE[n], n === 'monk' || n === 'alchemist' ? 'good' : 'pois', 700 + k * 380));
-    await tw(950);
+    await tw(950 + (big ? 700 : 0));
+    if (big) $('game').classList.remove('slowmo');
     cup && cup.classList.remove('spot');
   }
   els.forEach((el, id) => { if (id.startsWith('cup')) el.classList.remove('spot'); });
@@ -1214,6 +1394,7 @@ function gameOver(v) {
   const win = v.winners.includes(v.seat);
   const multi = v.n > 2;
   const loserName = win ? v.opp.name : 'You';
+  let head;
   let why = v.reason === 'poison' ? (win ? `${esc(loserName)} succumbed to the poison.` : 'The poison got you.') : (win ? `${esc(loserName)} is out of health.` : "You're out of health.");
   if (multi) why = v.teams ? (win ? 'Your team is the last one standing.' : `${v.winners.map(i => esc(v.names[i])).join(' & ')} outlasted your team.`) : (win ? 'Last one standing!' : `${esc(v.names[v.winner])} is the last one standing.`);
   win ? sfx.win() : sfx.lose(); buzz(win ? 30 : 60);
@@ -1223,30 +1404,47 @@ function gameOver(v) {
   const matchOver = !!m && Math.max(...m.wins) >= need;
   const matchWon = matchOver && m.wins[v.seat] >= need;
   let newTrophies = [];
+  const rungI = G.mode === 'ai' && G.state && G.state.ladder != null && !G.tut ? G.state.ladder : null;
+  const rung = rungI != null ? LADDER[rungI] : null;
+  const rungBeat = !!rung && (rung.bestOf ? matchWon : win);
+  const rungMore = !!rung && rung.bestOf && !matchOver; // the Keeper's match goes on
   if (G.counted !== G.gid) {
     G.counted = G.gid;
+    if (rungBeat) Ladder.won(rungI);
     if (G.mode === 'ai' && !G.tut) { recordStat(win); saveHabits(G.state); }
     if (online && !multi) recordFriend(v.opp.name, win);
     if (!G.tut) newTrophies = Trophies.checkGame({
       solo: G.mode === 'ai', online, win, hp: v.me.hp, ...(G.gstat || {}), matchWon, variants: (v.rules && v.rules.variants) || [],
+      players: v.n, teams: !!v.teams, ladderCleared: Ladder.cleared, drankAll: CardStats.drankAll(),
       persona: G.mode === 'ai' && G.state && !multi ? G.state.persona : null,
       level: G.mode === 'ai' && G.state ? ([...G.aiSeats].every(i => ((G.state.levels && G.state.levels[i]) || G.state.level) === 'expert') ? 'expert' : G.state.level) : null,
     });
     if (G.tut) finishTutorial();
   }
   if (G.mode === 'ai' && !G.tut) { const seat = v.winners.find(w => G.aiSeats.has(w)) ?? [...G.aiSeats][0]; setTimeout(() => say(relOf(seat), pickOne(win ? personaOf(seat).quips.lose : personaOf(seat).quips.win)), 700); }
-  let head = win ? (v.teams ? 'Your team wins!' : 'You Win!') : 'You Lose', line2 = '';
+  head = win ? (v.teams ? 'Your team wins!' : 'You Win!') : 'You Lose'; let line2 = '';
   if (m) {
     line2 = multi ? 'Match: ' + v.players.map(p => `${p.seat === v.seat ? 'You' : esc(p.name)} ${m.wins[p.seat]}`).join(' · ') : `Match: ${m.wins[v.seat]}–${m.wins[1 - v.seat]}`;
     if (matchOver) head = matchWon ? 'Match won!' : 'Match lost';
   }
   const fr = online ? friendLine(v.opp.name) : '';
   const guestWaits = G.mode === 'guest' && multi;
-  const btnText = guestWaits ? 'Ready' : m && !matchOver ? `Game ${m.game + 1}` : online ? 'Rematch' : 'Play again';
+  let btnText = guestWaits ? 'Ready' : m && !matchOver ? `Game ${m.game + 1}` : online ? 'Rematch' : 'Play again';
+  let ladderNote = '';
+  if (rung && !rungMore) {
+    const nxt = LADDER[rungI + 1];
+    if (rungBeat && nxt) { btnText = `Next: ${nxt.place}`; ladderNote = `${esc(rung.place)} cleared! ${esc(PERSONAS[nxt.pid].name)} is waiting.`; }
+    else if (rungBeat) { head = 'Top of the Ladder!'; ladderNote = 'You beat every regular and the Keeper himself. The Chalice is yours.'; btnText = 'Play again'; }
+    else { btnText = 'Try again'; ladderNote = `${esc(PERSONAS[rung.pid].name)} still holds ${esc(rung.place)}.`; }
+  }
   const body = sheet(`<div class="result-big ${win ? '' : 'lose'}">${head}</div>
-    <p>${why}${line2 ? `<br><b>${line2}</b>` : ''}</p>${fr ? `<p class="muted">${esc(fr)}</p>` : ''}<p class="muted" id="rematchNote"></p>
-    <div class="btns"><button class="btn gold" id="btnRematch">${btnText}</button><button class="btn ghost" id="btnOverMenu">Main menu</button></div>`, { dismiss: false, kind: 'over' });
-  body.querySelector('#btnRematch').onclick = () => rematch();
+    <p>${why}${line2 ? `<br><b>${line2}</b>` : ''}</p>${ladderNote ? `<p class="ladder-note">${ico('crown')} ${ladderNote}</p>` : ''}${fr ? `<p class="muted">${esc(fr)}</p>` : ''}<p class="muted" id="rematchNote"></p>
+    <div class="btns"><button class="btn gold" id="btnRematch">${btnText}</button><button class="btn ghost" id="btnOverMenu">${rung ? 'The Ladder' : 'Main menu'}</button></div>`, { dismiss: false, kind: 'over' });
+  body.querySelector('#btnRematch').onclick = () => {
+    if (rung && !rungMore && rungBeat && LADDER[rungI + 1]) { closeSheet(); startRung(rungI + 1); return; }
+    rematch();
+  };
+  if (rung) { body.querySelector('#btnOverMenu').onclick = () => { closeSheet(); try { localStorage.removeItem(SAVE_KEY); } catch (_) {} G.mode = null; openLadder(); }; } else
   body.querySelector('#btnOverMenu').onclick = () => confirmLeave(true);
   if (guestWaits) $('rematchNote').textContent = 'The host starts the next game.';
   else if (G.want[1 - v.seat] && online && !multi) $('rematchNote').textContent = `${v.opp.name} wants ${m && !matchOver ? 'the next game' : 'a rematch'}!`;
@@ -1261,7 +1459,7 @@ function nextGameOpts(s) {
     variants: (s.rules && s.rules.variants) || [],
     match: cont ? { bestOf: m.bestOf, wins: m.wins, game: m.game + 1 } : m ? { bestOf: m.bestOf, wins: Array(s.n).fill(0), game: 1 } : null,
     first: s.winner == null ? undefined : s.mode === 'classic' ? 1 - s.winner : (s.winner + 1) % s.n, // the loser (or the next seat) goes first
-    teams: !!s.teams, players: s.n, level: s.pick || s.level, levels: s.levels,
+    teams: !!s.teams, players: s.n, level: s.pick || s.level, levels: s.levels, ladder: s.ladder ?? null,
   };
 }
 
@@ -1270,7 +1468,7 @@ function rematch() {
     const s = G.state, o = nextGameOpts(s);
     closeSheet();
     if (s.tutorial) { startSolo(null, { persona: 'barnaby' }); return; }
-    startSolo(null, { ...o, personas: s.personas });
+    startSolo(null, { ...o, personas: s.personas, ladder: s.ladder ?? null });
     return;
   }
   if (G.mode === 'host' && G.state && G.state.n > 2) { closeSheet(); hostNextGame(); return; }
@@ -1321,27 +1519,95 @@ function aiQuip(e, v) {
     if (hurt.length) { seat = pickOne(hurt).seat; line = pickOne(personaOf(seat).quips.meHurt); }
     else if (good.length) { seat = pickOne(good).seat; line = pickOne(personaOf(seat).quips.meGood); }
   }
-  if (line && G.view && !G.view.players[seat].out) setTimeout(() => say(relOf(seat), line), 300);
+  if (line && G.view && !G.view.players[seat].out) {
+    if (bad(mine)) setMood(seat, 'happy', 2200);
+    const emo = Math.random() < 0.35 ? (bad(mine) ? pickOne(['laugh', 'skull']) : line && ai.filter(bad).some(r => r.seat === seat) ? pickOne(['angry', 'cry']) : 'cheers') : null;
+    setTimeout(() => emo ? showEmote(relOf(seat), emo) : say(relOf(seat), line), 300);
+  }
 }
 
-function openReactions() {
-  const body = sheet(`<h2>Say something</h2><div class="reactions">${PHRASES.map((p, i) => `<button class="btn" data-i="${i}">${p}</button>`).join('')}</div>`, { kind: 'chat' });
-  body.querySelectorAll('[data-i]').forEach(b => b.onclick = () => {
-    closeSheet();
-    const i = +b.dataset.i;
-    if (Date.now() - G.lastChat < 1200) return;
-    G.lastChat = Date.now();
-    say('me', PHRASES[i]);
-    if (G.net && G.mode === 'host') G.net.sendPlayers({ type: 'chat', i, seat: 0 });
-    else if (G.net) G.net.send({ type: 'chat', i });
-    else if (G.mode === 'ai' && Math.random() < 0.6) {
-      const seat = pickOne([...G.aiSeats].filter(x => G.view && !G.view.players[x].out));
-      const reply = i === 0 ? 'Cheers!' : i === 3 ? 'I have no idea what you mean.' : i === 1 ? "After you." : i === 2 ? 'Who, me?' : i === 5 ? 'Good game!' : null;
-      if (reply && seat != null) setTimeout(() => say(relOf(seat), reply), 1100);
-    }
-  });
+// ---------- chat: emotes, saved quick texts, and typed messages ----------
+const CHAT_REPLY = {
+  barnaby: ['Ha! I like you.', 'Another round?', "Now that's tavern talk!"],
+  aldous: ['Peace be with you.', 'Hmm. Interesting.', 'Silence is also an answer.'],
+  hazel: ['Oh, you sweet thing.', 'Mind the bottles, dear.', 'I have a tonic for that.'],
+  magnus: ['WHAT?', 'Less talk, more drinking!', 'HA!'],
+  nightshade: ['How charming.', 'Careful what you say, darling.', 'Mm-hm.'],
+  keeper: ['…', 'The Chalice hears you.', 'Words are cheap. Drinks are not.'],
+};
+const EMOTE_REPLY = { cheers: ['cheers'], laugh: ['angry', 'laugh'], gasp: ['laugh'], cry: ['laugh', 'love'], angry: ['laugh', 'skull'], love: ['love', 'cheers'], skull: ['laugh', 'angry'] };
+const cleanText = (t) => String(t || '').replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60);
+const quickList = () => { const q = Settings.get('quick'); return Array.isArray(q) ? q : [...PHRASES]; };
+function aiSeatToReply() { const c = [...G.aiSeats].filter(x => G.view && !G.view.players[x].out); return c.length ? pickOne(c) : null; }
+
+function showEmote(rel, k) {
+  if (current !== 'game' || !L || !EMOTES[k]) return;
+  const c = trackerCenter(rel);
+  const el = document.createElement('div');
+  el.className = 'emote-pop';
+  el.innerHTML = EMOTES[k].svg;
+  el.style.left = c.x + 'px'; el.style.top = c.y + 'px';
+  $('game').appendChild(el);
+  sfx.emote();
+  setTimeout(() => el.remove(), 2300);
 }
-function gotChat(m) { if (PHRASES[m.i] && G.view) say(relOf(m.seat ?? G.view.opp.seat), PHRASES[m.i]); }
+function sendEmote(k) {
+  if (Date.now() - (G.lastEmote || 0) < 700) return;
+  G.lastEmote = Date.now();
+  showEmote('me', k);
+  if (G.net && G.mode === 'host') { G.net.sendPlayers({ type: 'emote', e: k, seat: 0 }); if (G.net.watcherIds().length) G.net.sendWatchers({ type: 'emote', e: k, seat: 0 }); }
+  else if (G.net && G.mode === 'guest') G.net.send({ type: 'emote', e: k });
+  else if (G.mode === 'ai' && Math.random() < 0.7) { const seat = aiSeatToReply(); if (seat != null) setTimeout(() => showEmote(relOf(seat), pickOne(EMOTE_REPLY[k] || ['cheers'])), 900); }
+}
+function sendChat(text) {
+  text = cleanText(text); if (!text) return;
+  if (Date.now() - G.lastChat < 1200) { toast('Easy there, one at a time'); return; }
+  G.lastChat = Date.now();
+  say('me', text);
+  const pi = PHRASES.indexOf(text);
+  const msg = pi >= 0 ? { type: 'chat', i: pi, text } : { type: 'chat', text };
+  if (G.net && G.mode === 'host') { G.net.sendPlayers({ ...msg, seat: 0 }); if (G.net.watcherIds().length) G.net.sendWatchers({ ...msg, seat: 0 }); }
+  else if (G.net && G.mode === 'guest') G.net.send(msg);
+  else if (G.mode === 'ai' && Math.random() < 0.65) {
+    const seat = aiSeatToReply(); if (seat == null) return;
+    const id = personaIdOf(seat) || 'barnaby';
+    const reply = pi === 0 ? 'Cheers!' : pi === 3 ? 'I have no idea what you mean.' : pi === 1 ? 'After you.' : pi === 2 ? 'Who, me?' : pi === 5 ? 'Good game!' : pickOne(CHAT_REPLY[id] || CHAT_REPLY.barnaby);
+    setTimeout(() => say(relOf(seat), reply), 1100);
+  }
+}
+function openReactions(editing = false) {
+  const list = quickList();
+  const body = sheet(`<h2>Say something</h2>
+    <div class="emote-row">${Object.entries(EMOTES).map(([k, e]) => `<button class="emo" data-e="${k}" aria-label="${e.name}">${e.svg}</button>`).join('')}</div>
+    <div class="quick-list ${editing ? 'editing' : ''}">${list.map((t, i) => `<button class="btn quick" data-q="${i}">${esc(t)}${editing ? `<i class="qx">${ico('close')}</i>` : ''}</button>`).join('')}${!list.length ? '<p class="muted small">No quick texts. Type one below and save it.</p>' : ''}</div>
+    <div class="chat-type"><input id="chatIn" maxlength="60" placeholder="Type a message…" enterkeyhint="send" autocomplete="off"><button class="btn gold small" id="chatSend">Send</button></div>
+    <div class="chat-tools"><button class="btn ghost small" id="chatSave">${ico('star')} Save as quick text</button><button class="btn ghost small" id="chatEdit">${editing ? 'Done editing' : 'Edit list'}</button>${editing ? '<button class="btn ghost small" id="chatReset">Reset</button>' : ''}</div>`, { kind: 'chat' });
+  body.querySelectorAll('[data-e]').forEach(b => b.onclick = () => { closeSheet(); sendEmote(b.dataset.e); });
+  body.querySelectorAll('[data-q]').forEach(b => b.onclick = () => {
+    const i = +b.dataset.q;
+    if (editing) { const q = quickList(); q.splice(i, 1); Settings.set('quick', q); sfx.card(); openReactions(true); return; }
+    closeSheet(); sendChat(list[i]);
+  });
+  const inp = body.querySelector('#chatIn');
+  const send = () => { const t = cleanText(inp.value); if (!t) { inp.focus(); return; } closeSheet(); sendChat(t); };
+  body.querySelector('#chatSend').onclick = send;
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
+  body.querySelector('#chatSave').onclick = () => {
+    const t = cleanText(inp.value); if (!t) { toast('Type something first'); inp.focus(); return; }
+    const q = quickList(); if (q.includes(t)) { toast('Already saved'); return; }
+    if (q.length >= 12) { toast('12 quick texts max. Edit the list to make room.'); return; }
+    q.push(t); Settings.set('quick', q); sfx.pick(); toast('Saved'); openReactions(editing);
+  };
+  body.querySelector('#chatEdit').onclick = () => openReactions(!editing);
+  const rs = body.querySelector('#chatReset'); if (rs) rs.onclick = () => { Settings.set('quick', [...PHRASES]); openReactions(true); };
+}
+function gotChat(m) {
+  if (!G.view) return;
+  const rel = relOf(m.seat ?? G.view.opp.seat);
+  const t = m.text ? cleanText(m.text) : PHRASES[m.i];
+  if (t) say(rel, t);
+}
+function gotEmote(m) { if (G.view && EMOTES[m.e]) showEmote(relOf(m.seat ?? G.view.opp.seat), m.e); }
 
 function openLedger() {
   $('btnLog').classList.remove('dot');
@@ -1415,6 +1681,7 @@ async function hostGame() {
     const code = await net.host();
     if (G.net !== net) return;
     $('hostCode').textContent = code;
+    drawQR(code);
     lobbyStatus();
   } catch (err) {
     $('hostStatus').textContent = "Couldn't reach the matchmaking server. Check your connection and try again.";
@@ -1483,8 +1750,16 @@ async function hostGame() {
       const n = $('rematchNote'); if (n) n.textContent = `${G.peerName} wants a rematch!`;
       maybeStartRematch();
     } else if (m.type === 'chat') {
-      gotChat({ i: m.i, seat });
-      for (const [id] of G.seatOf) if (id !== from) net.sendTo(id, { type: 'chat', i: m.i, seat });
+      const out = { type: 'chat', i: m.i, text: m.text ? cleanText(m.text) : undefined, seat };
+      gotChat(out);
+      for (const [id] of G.seatOf) if (id !== from) net.sendTo(id, out);
+      if (net.watcherIds().length) net.sendWatchers(out);
+    } else if (m.type === 'emote') {
+      if (!EMOTES[m.e]) return;
+      const out = { type: 'emote', e: m.e, seat };
+      gotEmote(out);
+      for (const [id] of G.seatOf) if (id !== from) net.sendTo(id, out);
+      if (net.watcherIds().length) net.sendWatchers(out);
     } else if (m.type === 'bye') {
       if (G.state && G.state.n > 2) { // the rest play on; a computer takes their seat
         const name = G.state.seats[seat].name;
@@ -1561,6 +1836,7 @@ async function joinGame(code) {
     else if (m.type === 'err') { toast(m.msg); sfx.error(); }
     else if (m.type === 'rematch') { G.want[0] = true; const n = $('rematchNote'); if (n) n.textContent = `${G.view ? G.view.opp.name : 'Your friend'} wants a rematch!`; }
     else if (m.type === 'chat') gotChat(m);
+    else if (m.type === 'emote') gotEmote(m);
     else if (m.type === 'bye') opponentLeft();
   };
   net.onstatus = (s) => {
@@ -1636,6 +1912,14 @@ function confirmLeave(force) {
   body.querySelector('#btnGo').onclick = go;
 }
 
+// A QR code of the invite link: a friend in the same room scans it with their camera
+function qrSVG(code) { const q = window.qrcode(0, 'M'); q.addData(inviteLink(code)); q.make(); return q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); }
+function drawQR(code) {
+  const el = $('hostQR');
+  try { el.innerHTML = qrSVG(code); } catch (_) { el.classList.add('hide'); $('hostQRNote').classList.add('hide'); return; }
+  el.classList.remove('hide'); $('hostQRNote').classList.remove('hide');
+  el.onclick = () => { const b = sheet(`<h2>Scan to join</h2><div class="qr big">${qrSVG(code)}</div><p class="center">Code <b>${code}</b></p><div class="btns"><button class="btn ghost" id="qrClose">Close</button></div>`); b.querySelector('#qrClose').onclick = closeSheet; };
+}
 function inviteLink(code) { return `${location.origin}${location.pathname}?join=${code}`; }
 async function sendInvite() {
   const code = $('hostCode').textContent;
@@ -1652,6 +1936,7 @@ async function copyInvite() {
 
 function saveName() { const n = $('nameInput').value.trim().slice(0, 12); Settings.set('name', n); }
 function lobbyReset() {
+  $('hostQR').classList.add('hide'); $('hostQRNote').classList.add('hide');
   $('lobbyChoose').classList.remove('hide'); $('lobbyHost').classList.add('hide'); $('lobbyJoin').classList.add('hide');
 }
 
@@ -1660,6 +1945,7 @@ function refreshMenu() {
   let saved = null; try { saved = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); } catch (_) {}
   $('btnContinue').classList.toggle('hide', !saved);
   $('btnTutorial').classList.toggle('hide', !!Settings.get('tutorialDone'));
+  $('ladderMenuNote').textContent = Ladder.done() ? 'Cleared' : `${Ladder.cleared}/${LADDER.length}`;
   const st = getStats();
   $('stats').textContent = st.w + st.l ? `vs Computer: ${st.w} won · ${st.l} lost${st.best > 1 ? ` · best streak ${st.best}` : ''}` : '';
   if (isIOS() && !isStandalone() && !localStorage.getItem('tapc.a2hs')) $('a2hs').classList.remove('hide');
@@ -1674,12 +1960,22 @@ function openSettings() {
     <div class="setting"><span>Peek at my cups<small>Mark your face-down cards so you don't have to remember them</small></span><button class="toggle ${d.peek ? 'on' : ''}" id="setPeek" aria-label="Peek"></button></div>
     <div class="setting"><span>Reveal speed</span><span class="seg" id="setSpeed"><button data-v="0" class="${d.fast ? '' : 'on'}">Normal</button><button data-v="1" class="${d.fast ? 'on' : ''}">Fast</button></span></div>
     <div class="setting"><span>Name</span><input type="text" id="setName" maxlength="12" value="${esc(d.name || '')}" placeholder="Player"></div>
+    <h3 class="set-h">Comfort</h3>
+    <div class="setting wide"><span>Motion<small>Reduced: no shaking, softer flashes, fewer particles</small></span><span class="seg" id="setMotion"><button data-v="full" class="${d.motion !== 'reduced' ? 'on' : ''}">Full</button><button data-v="reduced" class="${d.motion === 'reduced' ? 'on' : ''}">Reduced</button></span></div>
+    <div class="setting wide"><span>Text size</span><span class="seg" id="setText"><button data-v="0" class="${d.bigText ? '' : 'on'}">Normal</button><button data-v="1" class="${d.bigText ? 'on' : ''}">Large</button></span></div>
+    <div class="setting wide"><span>Game buttons<small>Which side your buttons and the Done button sit on (tall screens)</small></span><span class="seg" id="setHand"><button data-v="0" class="${d.lefty ? '' : 'on'}">Right</button><button data-v="1" class="${d.lefty ? 'on' : ''}">Left</button></span></div>
+    <div class="setting"><span>Colorblind marks<small>Adds a shape to every player's color</small></span><button class="toggle ${d.cbMarks ? 'on' : ''}" id="setCB" aria-label="Colorblind marks"></button></div>
     <p class="muted" style="font-size:13px">TAP-C ${VERSION}</p>
     <div class="btns"><button class="btn gold" id="setDone">Done</button></div>`);
   body.querySelector('#setVol').oninput = (e) => { unlockAudio(); setVolume(+e.target.value); if (L) placeButtons(); };
   body.querySelector('#setVol').onchange = () => sfx.place();
   body.querySelector('#setMus').oninput = (e) => { unlockAudio(); setMusic(+e.target.value); };
   body.querySelectorAll('#setSpeed button').forEach(b => b.onclick = () => { Settings.set('fast', b.dataset.v === '1'); body.querySelectorAll('#setSpeed button').forEach(x => x.classList.toggle('on', x === b)); sfx.pick(); });
+  const segSet = (id, key, val) => body.querySelectorAll(id + ' button').forEach(b => b.onclick = () => { Settings.set(key, val(b.dataset.v)); body.querySelectorAll(id + ' button').forEach(x => x.classList.toggle('on', x === b)); applyComfort(); sfx.pick(); if (L && current === 'game') render(true); });
+  segSet('#setMotion', 'motion', v => v);
+  segSet('#setText', 'bigText', v => v === '1');
+  segSet('#setHand', 'lefty', v => v === '1');
+  body.querySelector('#setCB').onclick = (e) => { Settings.set('cbMarks', !Settings.get('cbMarks')); e.target.classList.toggle('on'); applyComfort(); };
   body.querySelector('#setHap').onclick = (e) => { Settings.set('haptics', !Settings.get('haptics')); e.target.classList.toggle('on'); buzz(20); };
   body.querySelector('#setPeek').onclick = (e) => { Settings.set('peek', !Settings.get('peek')); e.target.classList.toggle('on'); render(); };
   body.querySelector('#setName').onchange = (e) => { Settings.set('name', e.target.value.trim().slice(0, 12)); $('nameInput').value = Settings.get('name'); };
@@ -1742,7 +2038,7 @@ function openSetup() {
   const list = Object.entries(PERSONAS).map(([id, p]) => {
     const locked = p.locked && !Trophies.keeperOpen();
     return `<button class="persona ${id === sel && !locked ? 'on' : ''} ${locked ? 'locked' : ''}" data-p="${id}">
-      <img src="${cupImg(p.cup)}" alt=""><span><b>${locked ? ico('lock') + ' Locked' : esc(p.name)}</b> <i>${esc(locked ? '' : p.title)}</i>${Trophies.beaten(id) ? `<span class="beat">${ico('crown')} BEATEN</span>` : ''}
+      <span class="pp ${locked ? 'shadow' : ''}">${portrait(id)}</span><span><b>${locked ? ico('lock') + ' Locked' : esc(p.name)}</b> <i>${esc(locked ? '' : p.title)}</i>${Trophies.beaten(id) ? `<span class="beat">${ico('crown')} BEATEN</span>` : ''}
       ${locked ? '' : `<span class="ab">${ico(p.ability)}${ABILITIES[p.ability].name}</span><span class="plv" data-plv="${id}"></span>`}<small>${esc(p.blurb)}</small></span></button>`;
   }).join('');
   $('personaList').innerHTML = list;
@@ -1769,9 +2065,111 @@ function openTrophies() {
   const backs = Trophies.unlockedBacks(), tables = Trophies.unlockedTables(), look = Trophies.look;
   $('backPick').innerHTML = Object.entries(BACKS).map(([id, n]) => `<button class="cos ${look.back === id ? 'on' : ''} ${backs.includes(id) ? '' : 'locked'}" data-cb="${id}"><div class="sw b-${id}"></div>${backs.includes(id) ? n : ico('lock') + ' Locked'}</button>`).join('');
   $('tablePick').innerHTML = Object.entries(TABLES).map(([id, n]) => `<button class="cos ${look.table === id ? 'on' : ''} ${tables.includes(id) ? '' : 'locked'}" data-tl="${id}"><div class="tb t-${id}"></div>${tables.includes(id) ? n : ico('lock') + ' Locked'}</button>`).join('');
+  const cups = Trophies.unlockedCups();
+  $('cupPick').innerHTML = Object.entries(CUPS).map(([id, n]) => `<button class="cos ${(look.cup || 'classic') === id ? 'on' : ''} ${cups.includes(id) ? '' : 'locked'}" data-cs="${id}"><div class="cs c-${id}"><img src="${cupImg('chalice')}" alt=""></div>${cups.includes(id) ? n : ico('lock') + ' Locked'}</button>`).join('');
+  $('cupPick').querySelectorAll('[data-cs]').forEach(b => b.onclick = () => { if (b.classList.contains('locked')) { toast('Win trophies to unlock'); return; } Trophies.setLook('cup', b.dataset.cs); sfx.pick(); openTrophies(); });
   $('backPick').querySelectorAll('[data-cb]').forEach(b => b.onclick = () => { if (b.classList.contains('locked')) { toast('Win trophies to unlock'); return; } Trophies.setLook('back', b.dataset.cb); sfx.pick(); openTrophies(); });
   $('tablePick').querySelectorAll('[data-tl]').forEach(b => b.onclick = () => { if (b.classList.contains('locked')) { toast('Win trophies to unlock'); return; } Trophies.setLook('table', b.dataset.tl); sfx.pick(); openTrophies(); });
   show('trophies');
+}
+
+// ---------- the Tavern Ladder ----------
+function openLadder() {
+  const nxt = Ladder.next(), done = Ladder.done();
+  $('ladderProgress').innerHTML = done ? `${ico('crown')} Every tavern cleared. Replay any of them.` : `${Ladder.cleared} of ${LADDER.length} taverns cleared`;
+  $('ladderMap').innerHTML = `<svg class="ladder-path" aria-hidden="true"></svg>` + LADDER.map((R, i) => i).reverse().map(i => {
+    const R = LADDER[i], P = PERSONAS[R.pid], open = Ladder.open(i), beat = Ladder.beaten(i), cur = open && !beat;
+    const lv = LEVELS[seatLevels([R.pid], 'own')[0]];
+    return `<button class="rung ${i % 2 ? 'r' : 'l'} ${beat ? 'beat' : ''} ${cur ? 'cur' : ''} ${open ? '' : 'locked'} ${R.boss ? 'boss' : ''}" data-r="${i}">
+      <span class="rp">${portrait(R.pid, beat ? 'ko' : 'idle')}${beat ? `<i class="rb">${ico('crown')}</i>` : open ? '' : `<i class="rb">${ico('lock')}</i>`}</span>
+      <span class="ri"><small>${R.boss ? 'Final tavern' : 'Tavern ' + (i + 1)}</small><b>${esc(R.place)}</b><span class="rw">${open ? esc(P.name) : '???'} ${starsHTML(lv.stars)}</span><em>${esc(R.twist)}</em></span>
+    </button>`;
+  }).join('');
+  $('ladderMap').querySelectorAll('[data-r]').forEach(b => b.onclick = () => rungSheet(+b.dataset.r));
+  $('btnClimb').textContent = done ? 'Face the Keeper again' : `Climb: ${LADDER[nxt].place}`;
+  $('btnClimb').onclick = () => startRung(done ? LADDER.length - 1 : nxt);
+  show('ladder');
+  requestAnimationFrame(() => { drawLadderPath(); const c = $('ladderMap').querySelector('.rung.cur') || $('ladderMap').querySelector('.rung.boss'); if (c) c.scrollIntoView({ block: 'center' }); });
+}
+function drawLadderPath() {
+  const map = $('ladderMap'), svg = map.querySelector('.ladder-path'); if (!svg) return;
+  const box = map.getBoundingClientRect();
+  const pts = [...map.querySelectorAll('.rung')].reverse().map(b => { const r = b.querySelector('.rp').getBoundingClientRect(); return [r.left - box.left + r.width / 2, r.top - box.top + r.height / 2]; });
+  svg.setAttribute('viewBox', `0 0 ${box.width} ${box.height}`);
+  let d = '', dDone = '';
+  pts.forEach(([x, y], k) => {
+    if (!k) { d = `M${x} ${y}`; dDone = d; return; }
+    const [px, py] = pts[k - 1], my = (py + y) / 2, seg = ` C ${px} ${my}, ${x} ${my}, ${x} ${y}`;
+    d += seg; if (k < Ladder.cleared + (Ladder.done() ? 0 : 1) && k <= Ladder.cleared) dDone += seg;
+  });
+  svg.innerHTML = `<path d="${d}" class="lp-all"/><path d="${dDone}" class="lp-done"/>`;
+}
+function rungSheet(i) {
+  const R = LADDER[i], P = PERSONAS[R.pid], open = Ladder.open(i), beat = Ladder.beaten(i);
+  const lv = LEVELS[seatLevels([R.pid], 'own')[0]];
+  const body = sheet(`<div class="rung-sheet"><div class="rs-pic">${open ? portrait(R.pid, beat ? 'ko' : 'idle') : `<span class="shadow">${portrait(R.pid)}</span>`}</div>
+    <small class="muted">${R.boss ? 'The final tavern' : 'Tavern ' + (i + 1) + ' of ' + LADDER.length}</small>
+    <h2>${esc(R.place)}</h2>
+    <p class="rs-who">${open ? `${esc(P.name)}, ${esc(P.title)}` : 'Someone waits in the dark…'}</p>
+    <p class="rs-lv">${starsHTML(lv.stars)} ${lv.name}${lv.stars >= 3 ? ' · no take-backs' : ''}</p>
+    <p class="rs-flavor">${esc(R.flavor)}</p>
+    <div class="rs-twist"><b>${esc(R.twist)}</b><span>${esc(R.twistText)}</span></div>
+    ${Ladder.tries(i) ? `<p class="muted small">Played ${Ladder.tries(i)} · won ${Ladder.wins(i)}</p>` : ''}
+    <div class="btns">${open ? `<button class="btn gold" id="rsPlay">${beat ? 'Play again' : 'Take a seat'}</button>` : `<button class="btn" disabled>${ico('lock')} Clear ${esc(LADDER[i - 1].place)} first</button>`}<button class="btn ghost" id="rsClose">Back</button></div></div>`, { kind: 'rung' });
+  if (open) body.querySelector('#rsPlay').onclick = () => { closeSheet(); startRung(i); };
+  body.querySelector('#rsClose').onclick = closeSheet;
+}
+function startRung(i) {
+  const R = LADDER[i];
+  Ladder.tried(i);
+  try { localStorage.removeItem(SAVE_KEY); } catch (_) {}
+  startSolo(null, { persona: R.pid, personas: [null, R.pid], variants: R.variants, bestOf: R.bestOf || 1, level: 'own', players: 2, ladder: i });
+}
+
+// ---------- the card gallery ----------
+function openGallery() {
+  const deck = RULES.DECK;
+  $('galleryCards').innerHTML = CARD_TYPES.map(t => `<button class="g-card" data-t="${t}"><img src="${cardImg(t)}" alt=""><b>${CARD_INFO[t][0]}</b><small>×${deck[t]} per deck${CardStats.get('drunk', t) ? ` · drunk ${CardStats.get('drunk', t)}` : ''}</small></button>`).join('');
+  $('galleryCups').innerHTML = CUP_NAMES.map(n => `<button class="g-cup" data-c="${n}"><img src="${cupImg(n)}" alt=""><b>${CUP_LORE[n][0]}</b></button>`).join('');
+  $('galleryChars').innerHTML = Object.entries(PERSONAS).map(([id, P]) => {
+    const locked = P.locked && !Trophies.keeperOpen() && !Ladder.open(LADDER.length - 1);
+    return `<button class="g-char ${locked ? 'locked' : ''}" data-p="${id}"><span class="pp ${locked ? 'shadow' : ''}">${portrait(id, Trophies.beaten(id) ? 'ko' : 'idle')}</span><b>${locked ? '???' : esc(P.name)}</b></button>`;
+  }).join('');
+  $('galleryCards').querySelectorAll('[data-t]').forEach(b => b.onclick = () => cardSheet(b.dataset.t));
+  $('galleryCups').querySelectorAll('[data-c]').forEach(b => b.onclick = () => { const [n, l] = CUP_LORE[b.dataset.c]; sheet(`<div class="g-detail"><img class="g-big cupbig" src="${cupImg(b.dataset.c)}" alt=""><h2>${n}</h2><p class="rs-flavor">${l}</p><div class="btns"><button class="btn ghost" onclick="document.getElementById('sheet').classList.remove('show')">Close</button></div></div>`); });
+  $('galleryChars').querySelectorAll('[data-p]').forEach(b => b.onclick = () => { if (b.classList.contains('locked')) { toast('Clear the Ladder, or beat the other regulars, to meet them'); return; } charSheet(b.dataset.p); });
+  show('gallery');
+}
+function cardSheet(t) {
+  const st = (k) => CardStats.get(k, t);
+  const users = Object.values(ABILITIES).filter(a => a.card === t);
+  const bad = t === 'acid' || t === 'poison';
+  const rows = [['Set by you', st('set')], ['Drunk by you', st('drunk')], bad ? ['Sank you', st('sunk')] : t !== 'placebo' ? ['Saved you', st('saved')] : null, bad ? ['Landed on others', st('landed')] : null].filter(Boolean);
+  const body = sheet(`<div class="g-detail"><div class="g-tilt"><img class="g-big" src="${cardImg(t)}" alt=""></div>
+    <h2>${CARD_INFO[t][0]}</h2><p>${CARD_INFO[t][1]}</p><p class="rs-flavor">${CARD_FLAVOR[t]}</p>
+    <p class="muted small">${RULES.DECK[t]} in every deck${users.length ? ` · ${users.map(a => `${ico(Object.keys(ABILITIES).find(k => ABILITIES[k] === a))} ${a.name}s boost it`).join(', ')}` : ''}</p>
+    <div class="g-stats">${rows.map(([k, n]) => `<div><b>${n}</b><small>${k}</small></div>`).join('')}</div>
+    <div class="btns"><button class="btn ghost" id="gClose">Close</button></div></div>`);
+  body.querySelector('#gClose').onclick = closeSheet;
+  // tilt the card with your finger, like turning it in the light
+  const tl = body.querySelector('.g-tilt'), img = tl.querySelector('img');
+  tl.onpointermove = (e) => { const r = tl.getBoundingClientRect(), x = (e.clientX - r.left) / r.width - 0.5, y = (e.clientY - r.top) / r.height - 0.5; img.style.transform = `rotateY(${x * 24}deg) rotateX(${-y * 24}deg)`; img.style.setProperty('--gx', (x + 0.5) * 100 + '%'); };
+  tl.onpointerleave = tl.onpointerup = () => { img.style.transform = ''; };
+}
+function charSheet(id) {
+  const P = PERSONAS[id], A = ABILITIES[P.ability], lv = LEVELS[seatLevels([id], 'own')[0]];
+  const moods = ['idle', 'happy', 'hurt', 'sick', 'worried', 'ko'];
+  let k = 0;
+  const body = sheet(`<div class="rung-sheet"><button class="rs-pic tap" id="csPic" aria-label="Change expression">${portrait(id)}</button>
+    <h2>${esc(P.name)}</h2><p class="rs-who">${esc(P.title)}</p>
+    <p class="rs-lv">${starsHTML(lv.stars)} ${lv.name}${Trophies.beaten(id) ? ` · <span class="beat">${ico('crown')} Beaten</span>` : ''}</p>
+    <p class="rs-flavor">${esc(P.blurb)}</p>
+    <div class="rs-twist"><b>${ico(P.ability)} ${A.name}</b><span>${A.desc}</span></div>
+    ${P.quips && P.quips.hi ? `<p class="rs-flavor">“${esc(P.quips.hi[0])}”</p>` : ''}
+    <p class="muted small">Tap the portrait to change their mood.</p>
+    <div class="btns"><button class="btn ghost" id="csClose">Close</button></div></div>`);
+  body.querySelector('#csClose').onclick = closeSheet;
+  body.querySelector('#csPic').onclick = (e) => { k = (k + 1) % moods.length; e.currentTarget.innerHTML = portrait(id, moods[k]); sfx.pick(); };
 }
 
 // ---------- tutorial ----------
@@ -1859,6 +2257,7 @@ function buildRulesCards() {
 // ------------------------------------------------------------------ boot
 function boot() {
   Settings.load();
+  applyComfort();
   initTouchGuards();
   initWakeLock();
   initServiceWorker();
@@ -1877,6 +2276,9 @@ function boot() {
   $('btnTutorial').onclick = () => startTutorial();
   $('btnRulesTutorial').onclick = () => startTutorial();
   $('btnTrophies').onclick = () => openTrophies();
+  $('btnLadder').onclick = () => openLadder();
+  $('btnGallery').onclick = () => openGallery();
+  $('btnAbout').onclick = () => { $('aboutVer').textContent = 'Version ' + VERSION; show('about'); };
   $('coachBtn').onclick = () => coachNext();
   setInterval(timerTick, 250);
   $('btnContinue').onclick = () => { let s = null; try { s = JSON.parse(localStorage.getItem(SAVE_KEY)); } catch (_) {} if (s) startSolo(s); };
@@ -1899,7 +2301,7 @@ function boot() {
   $('a2hsClose').onclick = () => { $('a2hs').classList.add('hide'); localStorage.setItem('tapc.a2hs', '1'); };
   document.querySelectorAll('[data-back]').forEach(b => b.onclick = () => {
     if (current === 'lobby') { leaveNet(); G.mode = null; show('menu'); return; }
-    if (current === 'setup' || current === 'trophies') { show('menu'); return; }
+    if (['setup', 'trophies', 'ladder', 'gallery', 'about'].includes(current)) { show('menu'); return; }
     show(backTo === 'game' && G.view ? 'game' : 'menu'); backTo = 'menu';
   });
   const obs = new MutationObserver(() => { if (!$('sheet').classList.contains('show') && G.mode === 'ai') scheduleAI(); });
