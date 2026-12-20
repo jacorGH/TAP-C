@@ -7,7 +7,7 @@ import { confetti, shake, flash, FX, burst, ring } from './fx.js';
 import { portrait, hasPortrait, trackerFace, EMOTES } from './portraits.js';
 import { LADDER, Ladder } from './ladder.js';
 
-const VERSION = 'v1.7.0';
+const VERSION = 'v1.7.1';
 const $ = (id) => document.getElementById(id);
 const wait = (ms) => new Promise(r => setTimeout(r, ms));
 // Custom icons from the sprite in index.html
