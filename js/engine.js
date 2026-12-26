@@ -17,6 +17,7 @@ export const RULES = {
   DECK: { acid: 3, poison: 5, antidote: 2, heal: 3, purify: 3, placebo: 8 }, // 24 cards each
   START_HP: 5,
   ABILITIES: false,
+  NO_TALK: false,
 };
 
 // House rules. Each one changes a few numbers; several can be on at once.
@@ -25,6 +26,7 @@ export const VARIANTS = {
   toxic: { name: 'Toxic', desc: '3 poison is lethal instead of 5.', rules: { LETHAL_POISON: 3 } },
   bigdeck: { name: 'Big Decks', desc: '36-card decks, so more of everything.', rules: { DECK: { acid: 5, poison: 7, antidote: 3, heal: 5, purify: 4, placebo: 12 } } },
   memory: { name: 'Memory', desc: 'No peeking at your face-down cards, ever.', rules: { NO_PEEK: true } },
+  poker: { name: 'Poker Faces', desc: 'No tells and no table talk. Nobody gives anything away.', rules: { NO_TALK: true } },
   abilities: { name: 'Abilities', desc: 'Everyone picks a character with a special power.', rules: { ABILITIES: true } },
 };
 export function rulesFor(ids = []) {
@@ -44,6 +46,7 @@ export const ABILITIES = {
 };
 
 export const CUP_NAMES = ['martini', 'mojito', 'chalice', 'sake', 'wooden'];
+export const isBad = (t) => t === 'acid' || t === 'poison';
 export const CARD_TYPES = ['acid', 'poison', 'antidote', 'heal', 'purify', 'placebo'];
 // k cups for a tavern table: the Chalice always sits in the middle
 export function tavernCups(k) {
@@ -87,6 +90,7 @@ export function newGame(names = ['You', 'Opponent'], firstSetter, opts = {}) {
     choices: { serve: null, drink: null, dump: null },
     assign: [],
     placedThisTurn: [],
+    talk: null,         // what the player who spiked the cups said about one of them: { seat, cup, say: 'safe' | 'bad' }
     events: [],
     seq: 0,
     winner: null,
@@ -246,6 +250,16 @@ export function act(s, seat, a) {
     if (isStrict(s)) return 'No take-backs on Hard';
     s.seats[seat].hand.push(c); cup.slots[seat] = null;
     s.placedThisTurn = s.placedThisTurn.filter(id => id !== c.id);
+    if (s.talk && s.talk.cup === a.cup) s.talk = null;
+    return null;
+  }
+  if (a.type === 'talk') { // say one thing about one cup you've spiked. True or not is up to you. say: null takes it back
+    if (R.NO_TALK) return 'Poker faces only';
+    if (s.phase !== 'setting' || seat !== s.setter) return 'Not your turn';
+    if (a.say == null) { s.talk = null; return null; }
+    if (a.say !== 'safe' && a.say !== 'bad') return 'Say what?';
+    if (!s.cups[a.cup] || !s.cups[a.cup].slots[seat]) return 'Spike it first';
+    s.talk = { seat, cup: a.cup, say: a.say };
     return null;
   }
   if (a.type === 'gift') { // teams: once per game, hand a Heal straight to your partner
@@ -269,7 +283,7 @@ export function act(s, seat, a) {
     s.placedThisTurn = [];
     const ch = chooserOf(s);
     s.phase = s.mode === 'tavern' && s.seats[ch].hand.length ? 'dosing' : 'choosing';
-    pushEvent(s, { kind: 'set', setter: seat });
+    pushEvent(s, { kind: 'set', setter: seat, talk: s.talk ? { ...s.talk } : null });
     return null;
   }
   if (a.type === 'dose' || a.type === 'skipDose') {
@@ -377,13 +391,15 @@ function resolve(s) {
     out.push({ cup: d, role: 'dump', seat: null, cards: s.cups[d].slots.map(x => x && { ...x }), fx: null });
     used = s.cups.map((_, i) => i);
   }
+  // was it true? Only a cup that's turned over can prove it
+  const talk = s.talk && used.includes(s.talk.cup) ? { ...s.talk, truth: isBad((s.cups[s.talk.cup].slots[s.talk.seat] || {}).t) === (s.talk.say === 'bad') } : null;
   for (const i of used) {
     s.cups[i].slots.forEach((c, owner) => { if (c) s.seats[owner].discard.push(c); });
     s.cups[i].slots = s.cups[i].slots.map(() => null);
   }
   for (const p of s.seats) p.known = {};
   const fallen = alive(s).filter(i => isDead(s.seats[i], R));
-  pushEvent(s, { kind: 'round', setter, chooser, cupNames: [...s.cupNames], results: out, hp: s.seats.map(p => p.hp), poison: s.seats.map(p => p.poison), fallen });
+  pushEvent(s, { kind: 'round', setter, chooser, cupNames: [...s.cupNames], results: out, hp: s.seats.map(p => p.hp), poison: s.seats.map(p => p.poison), fallen, talk });
   if (s.mode === 'classic') {
     if (fallen.length) {
       const loser = fallen.length === 2 ? setter : fallen[0]; // both fall: the chooser wins
@@ -425,6 +441,7 @@ function finish(s, winner, reason) {
 function nextTurn(s) {
   const R = s.rules || RULES;
   s.turn++;
+  s.talk = null;
   s.choices = { serve: null, drink: null, dump: null };
   s.setter = s.mode === 'classic' ? 1 - s.setter : nextAlive(s, s.setter);
   // Poison bites at the start of your turn: 1 damage per poison counter
@@ -453,7 +470,7 @@ function nextTurn(s) {
 // What one seat is allowed to see.
 // spectator: someone watching; they see neither hand nor any face-down card.
 export function makeView(s, seat, spectator = false) {
-  const pub = (p, i) => ({ seat: i, name: p.name, hp: p.hp, poison: p.poison, deck: p.deck.length, hand: p.hand.length, discard: p.discard.map(c => c.t), removed: p.removed, out: p.out, ability: p.ability, used: { ...p.used }, team: s.teams ? s.teams[i] : null });
+  const pub = (p, i) => ({ seat: i, name: p.name, hat: p.hat || null, hp: p.hp, poison: p.poison, deck: p.deck.length, hand: p.hand.length, discard: p.discard.map(c => c.t), removed: p.removed, out: p.out, ability: p.ability, used: { ...p.used }, team: s.teams ? s.teams[i] : null });
   const players = s.seats.map(pub);
   const known = spectator ? {} : s.seats[seat].known || {};
   const chooser = chooserOf(s);
@@ -480,6 +497,7 @@ export function makeView(s, seat, spectator = false) {
     turn: s.turn,
     choices: { ...s.choices },
     assign: [...(s.assign || [])],
+    talk: s.talk && (s.phase !== 'setting' || (seat === s.setter && !spectator)) ? { ...s.talk } : null, // others hear it once you're done
     pickQueue: s.pickQueue ? [...s.pickQueue] : [],
     trickster: s.trickster ?? null,
     actor: actorOf(s),

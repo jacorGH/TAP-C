@@ -3,17 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#1a0f08">
+<meta name="theme-color" content="#120904">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="TAP-C">
 <meta name="format-detection" content="telephone=no">
-<meta name="description" content="TAP-C: They Always Poison the Chalice. A two-player card game of poison, bluffing and nerve.">
+<meta name="description" content="TAP-C: They Always Poison the Chalice. A tavern card game of poison, bluffing and nerve for 1 to 6 players.">
 <title>TAP-C: They Always Poison the Chalice</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="preload" href="fonts/caprasimo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -25,6 +26,7 @@
   <symbol id="i-star-o" viewBox="0 0 24 24"><path d="M12 2.5L14.9 8.6L21.5 9.4L16.6 13.9L17.9 20.5L12 17.2L6.1 20.5L7.4 13.9L2.5 9.4L9.1 8.6Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-opacity=".7"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 2.8L19.6 11.2H14.8V21.2H9.2V11.2H4.4Z"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 21.2L19.6 12.8H14.8V2.8H9.2V12.8H4.4Z"/></symbol>
+  <symbol id="i-tip" viewBox="0 0 24 24"><path d="M2.6 12L8.6 6V10H15.4V6L21.4 12L15.4 18V14H8.6V18Z"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M3.8 12.6L9.4 18.2L20.4 6.2" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M5.5 5.5L18.5 18.5M18.5 5.5L5.5 18.5" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M10.4 4.2L2.8 12L10.4 19.8V15C15.6 15 18.8 16.4 21.2 20C20.4 13.6 17.2 9.4 10.4 8.9Z"/></symbol>
@@ -57,12 +59,16 @@
     <div class="menu-inner">
       <div class="menu-col">
         <div class="menu-head">
-          <div class="logo-card"><img class="deckart" src="img/back.webp" alt=""></div>
-          <div class="menu-titles">
-            <h1 class="title">TAP-C</h1>
-            <p class="subtitle">They Always Poison the Chalice</p>
-            <p class="stats" id="stats"></p>
-          </div>
+          <h1 class="title" aria-label="TAP-C"><svg viewBox="0 0 420 132" aria-hidden="true">
+            <defs><linearGradient id="tg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff3c4"/><stop offset=".42" stop-color="#f2c75c"/><stop offset=".55" stop-color="#d1942c"/><stop offset="1" stop-color="#f0c766"/></linearGradient>
+              <linearGradient id="tp" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d7b0ff"/><stop offset="1" stop-color="#7a35e0"/></linearGradient></defs>
+            <text class="t0" x="210" y="101">TAP-C</text><text class="t1" x="210" y="98">TAP-C</text>
+            <g class="ooze"><path d="M322 82 C330 90 346 97 362 96 C374 95 384 90 390 82 C392 90 390 94 389 100 C388 106 382 106 381 100 C380 96 377 97 375 101 C373 112 374 122 369 126 C363 130 358 122 360 112 C361 104 357 101 353 104 C350 108 351 113 347 115 C342 116 340 109 341 104 C341 99 334 98 329 93 C325 90 322 86 322 82Z" fill="url(#tp)" stroke="#2a0f52" stroke-width="2.4"/><path d="M334 91 C344 96 356 98 368 96" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="2.4" stroke-linecap="round"/></g>
+          </svg></h1>
+          <p class="subtitle">They Always Poison the Chalice</p>
+          <div class="cups-scene" id="titleCups"></div>
+          <p class="gag" id="gag"></p>
+          <p class="stats" id="stats"></p>
         </div>
         <div class="menu-buttons">
           <button class="btn gold hide" id="btnContinue">Continue game</button>
@@ -70,7 +76,7 @@
           <button class="btn gold" id="btnSolo">Play the Computer</button>
           <button class="btn ladder-btn" id="btnLadder"><svg class="ico"><use href="#i-crown"/></svg>Tavern Ladder<small id="ladderMenuNote"></small></button>
           <div class="row2"><button class="btn" id="btnFriend">Play a Friend</button><button class="btn" id="btnRules">How to Play</button></div>
-          <div class="row2"><button class="btn" id="btnTrophies">Trophies</button><button class="btn" id="btnGallery">Card Gallery</button></div>
+          <div class="row2"><button class="btn" id="btnTrophies">Trophies &amp; Looks</button><button class="btn" id="btnGallery">Card Gallery</button></div>
           <div class="row2 slim"><button class="btn ghost" id="btnSettings">Settings</button><button class="btn ghost" id="btnAbout">About</button></div>
         </div>
         <p class="foot">© 2026 Jacob Cooper · JustForFunGames · <span id="ver"></span></p>
@@ -82,7 +88,7 @@
   <section id="lobby" class="screen">
     <header class="bar"><button class="icon-btn" data-back aria-label="Back"><svg class="ico"><use href="#i-back"/></svg></button><h2>Play a Friend</h2><span></span></header>
     <div class="panel scroll">
-      <label class="field"><span>Your name</span><input id="nameInput" maxlength="12" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Player"></label>
+      <div class="me-row"><button id="btnHat" class="hat-btn" aria-label="Change your hat"></button><label class="field"><span>Your name (tap the face to change hats)</span><input id="nameInput" maxlength="12" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Player"></label></div>
       <div id="lobbyChoose">
         <button class="btn gold" id="btnHost">Host a game</button>
         <div class="or">or join with a code</div>
@@ -146,8 +152,8 @@
   <section id="about" class="screen">
     <header class="bar"><button class="icon-btn" data-back aria-label="Back"><svg class="ico"><use href="#i-back"/></svg></button><h2>About</h2><span></span></header>
     <div class="panel scroll about">
-      <div class="logo-card small"><img class="deckart" src="img/back.webp" alt=""></div>
-      <h1 class="title">TAP-C</h1>
+      <div class="about-cup"><img src="img/drinks/chalice.webp" alt=""></div>
+      <h1 class="title plain">TAP-C</h1>
       <p class="subtitle">They Always Poison the Chalice</p>
       <p class="center muted" id="aboutVer"></p>
       <h3>Made by</h3>
@@ -156,21 +162,24 @@
       <h3>Your privacy</h3>
       <ul>
         <li>No accounts, no ads, no tracking, no analytics.</li>
-        <li>Your settings, trophies, stats and saved game stay on this device.</li>
+        <li>Your settings, trophies, notebook, stats and saved game stay on this device.</li>
         <li>Online games connect phones directly to each other. To find each other they use the free PeerJS service, which sees the 4-letter game code. Only names, moves and chat are sent, and only to the players and watchers in your game.</li>
         <li>Nothing is collected from children or anyone else.</li>
       </ul>
       <p><a href="privacy.html" target="_blank" rel="noopener">Full privacy policy</a></p>
       <h3>Thanks</h3>
-      <p class="small">Built with <b>PeerJS</b> (MIT license) for online play and <b>qrcode-generator</b> by Kazuhiko Arase (MIT license) for invite codes. Sound and music are made by the game itself.</p>
+      <p class="small">Built with <b>PeerJS</b> (MIT license) for online play and <b>qrcode-generator</b> by Kazuhiko Arase (MIT license) for invite codes. Lettering in <b>Caprasimo</b> by the Caprasimo Project Authors (SIL Open Font License). Sound and music are made by the game itself.</p>
       <p class="small muted">© 2026 Jacob Cooper. All rights reserved.</p>
     </div>
   </section>
 
   <!-- TROPHIES -->
   <section id="trophies" class="screen">
-    <header class="bar"><button class="icon-btn" data-back aria-label="Back"><svg class="ico"><use href="#i-back"/></svg></button><h2>Trophies</h2><span></span></header>
+    <header class="bar"><button class="icon-btn" data-back aria-label="Back"><svg class="ico"><use href="#i-back"/></svg></button><h2>Trophies &amp; Looks</h2><span></span></header>
     <div class="panel scroll">
+      <div class="hat-now" id="hatNow"></div>
+      <h3 class="pick-h">Your hat</h3><p class="muted small">Beat a regular one on one and their hat is yours.</p><div id="hatPick" class="cosmetic-pick"></div>
+      <h3 class="pick-h">Trophies</h3>
       <p class="muted center" id="trophyCount"></p>
       <div id="trophyList" class="trophy-list"></div>
       <h3 class="pick-h">Card backs</h3><div id="backPick" class="cosmetic-pick"></div>
@@ -187,18 +196,22 @@
       <p class="lead">Five cups sit between you. Take turns spiking them, then let your opponent decide who drinks what. First to run out of health, or to reach 5 poison, loses.</p>
       <h3>1. Spike the cups</h3>
       <p>On your turn you draw up to 7 cards, then put one card face down by every cup on your side that's empty. Drag a card to a cup, or tap a card and then tap a cup. Tap a card you just placed to take it back (not against Hard or Expert computers: there, a card is final). Press <b>Done</b> when every cup has one.</p>
+      <h3>Table talk</h3>
+      <p>Before you press Done, tap one cup to tell the table it’s <b>safe</b> or that it’s <b>trouble</b>. It’s about the card <i>you</i> put there, and it doesn’t have to be true. When that cup is turned over, everyone sees it stamped <b>TRUE</b> or <b>BLUFF</b>. The computers remember how honest you’ve been, and act on it.</p>
       <h3>2. Your opponent picks your fate</h3>
       <p>They choose 3 of the 5 cups:</p>
       <ul>
-        <li><b>Swipe a cup toward the player whose turn it is</b>: they drink it.</li>
-        <li><b>Swipe a cup toward yourself</b>: you drink it.</li>
+        <li><b>Slide a cup toward the player who spiked them</b>: they drink it.</li>
+        <li><b>Slide a cup toward yourself</b>: you drink it.</li>
         <li><b>Tip a cup sideways</b> (or tap it): it's dumped out. Nobody drinks it.</li>
       </ul>
-      <p>The cards in those three cups are revealed and take effect. The other two cups keep their cards for the next turn. Then you swap roles.</p>
+      <p>The cards in those three cups are revealed and take effect. The other two cups keep their cards for the next turn. Then you swap roles. Tap the screen during a reveal to hurry it along.</p>
+      <h3>Watch their face</h3>
+      <p>Playing a computer? They know what they slipped into every cup. When the little <b>eye</b> glows on their picture, the first cup you slide will get a reaction: sweat, a smirk, one eye opening. You get <b>one</b> slip a turn, so choose which cup to test. Some regulars can’t hide a thing. Some fake it. Tap their face to read your notes on them: what you’ve worked out about their tell, and how often their word was true.</p>
       <h3>The cards</h3>
       <div class="card-list" id="cardList"></div>
       <h3>3 to 6 players: Tavern Round</h3>
-      <p>There's one cup for every player plus one. The player whose turn it is spikes every cup. The next player adds one card of their own to any cup (the dose), or skips, then hands one cup to every player and dumps the one left over. Everyone drinks every round. Run out of health or reach lethal poison and you're out. The last one standing wins.</p>
+      <p>There's one cup for every player plus one. The player whose turn it is spikes every cup. The next player adds one card of their own to any cup (the dose), or skips, then hands one cup to every player and dumps the one left over. Drag a cup right onto a player to hand it over, or tap it for a list. Everyone drinks every round. Run out of health or reach lethal poison and you're out. The last one standing wins.</p>
       <h3>2v2 Teams</h3>
       <p>Four players, partners sit across from each other. Your team wins when both rivals are out. Once per game, on your turn, you can gift your partner a Heal (+2 health).</p>
       <h3>Abilities</h3>
@@ -223,6 +236,7 @@
         <li>Press and hold a card in your hand to see it up close.</li>
         <li>The ledger button shows every reveal, newest first, with who put each card in which cup. Use it to catch bluffs.</li>
         <li>The speech button sends a quick reaction to your opponent.</li>
+        <li>Don’t want tells or table talk? Turn on the <b>Poker Faces</b> house rule.</li>
       </ul>
       <p class="center tagline">And remember: they always poison the Chalice.</p>
     </div>
@@ -249,7 +263,7 @@
   <div id="sheet" class="overlay"><div class="sheet-box scroll"><div id="sheetBody"></div></div></div>
   <div id="peek" class="overlay"><div class="peek-box"><img id="peekImg" alt=""><p id="peekText"></p></div></div>
   <div id="toast"></div>
-  <div id="trophyPop"><svg class="ico pop"><use href="#i-trophy"/></svg><div><b id="trophyName"></b><span id="trophyReward"></span></div></div>
+  <div id="trophyPop"><span id="trophyPic"><svg class="ico pop"><use href="#i-trophy"/></svg></span><div><b id="trophyName"></b><span id="trophyReward"></span></div></div>
   <div id="a2hs" class="hide"><div><b>Play full screen:</b> tap <svg class="ico share-ico"><use href="#i-share"/></svg> Share, then <b>Add to Home Screen</b>.</div><button class="icon-btn" id="a2hsClose" aria-label="Close"><svg class="ico"><use href="#i-close"/></svg></button></div>
 </div>
 <script src="vendor/peerjs.min.js"></script>

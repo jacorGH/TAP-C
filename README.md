@@ -1,37 +1,40 @@
 # TAP-C: They Always Poison the Chalice
 
-A two-player card game of poison, bluffing and nerve, as a phone-first web app for GitHub Pages.
+A tavern card game of poison, bluffing and nerve, as a phone-first web app for GitHub Pages. 1 to 6 players.
 
-- Play five computer characters, or a friend over peer-to-peer with a 4-letter code (text the invite link). More friends can join with the same code to watch.
-- 2 players (classic) or 3-6 players (Tavern Round), plus 2v2 Teams. Empty seats are filled by computer players.
-- Abilities house rule: Alchemist, Brute, Taster, Poisoner, Monk, Trickster.
-- Computer challenge: "Their own" (each character has a default level, set in `PERSONAS` in `js/ai.js`) or one set level for the whole table: Easy, Normal, Hard, Expert (Expert learns your habits over games; levels are in `LEVELS` in `js/ai.js`). On Hard and Expert a set card is final: no take-backs and no peeking.
-- Tutorial, best-of-3 matches, house rules (Sudden Death, Toxic, Big Decks, Memory), online turn timer.
-- Trophies unlock card backs and tables. Generated tavern music.
-- Choosing: swipe a cup up or down to hand it out, tip it sideways to dump it.
-- Custom icon set, drawn in-house (the `<symbol>` sprite at the top of `index.html`).
-- A face-off before each game, candlelight and dust, level stars and "thinking" dots on computer players.
-- Updates: code is fetched fresh when online (cached copy offline); a new version reloads itself at the main menu.
+## The game
+- Play six computer characters, or friends over peer-to-peer with a 4-letter code (text the invite link, or let them scan the QR code). More friends can join with the same code to watch.
+- 2 players (classic) or 3 to 6 (Tavern Round), plus 2v2 Teams. Empty seats are filled by computer players.
+- **Table talk:** before you press Done, tell the table one cup is safe or trouble. It doesn't have to be true. When that cup turns over it's stamped TRUE or BLUFF. Computers remember how honest you've been and act on it.
+- **Tells:** computers know what they slipped into each cup, and their face can show it when you move one. One slip a turn. What you work out goes in your notebook (tap their face).
+- Choosing: slide a cup up or down (or drag it onto a player at a big table), tip it sideways to dump it. Friends see your hand on the cup while you make up your mind.
+- The reveal plays centre stage: everyone toasts, the planted cards turn over one by one, and the effect flies to whoever drank it. Tap to hurry. The cup that decides the game always goes last.
+- Results come as The Tab, a tavern bill for the game. The loser pays.
 - Tavern Ladder: six taverns, each with a twist on the rules, up to the Chalice Keeper (`js/ladder.js`).
-- Drawn portraits for every character and a living face on each health tracker (`js/portraits.js`), plus 7 drawn emotes.
-- Big moments: a slow, spotlit reveal for the deciding cup, a "Last sip!" stamp at one heart, a heartbeat, and a replay of the killing blow.
-- Card Gallery with your own stats for every card, the cups and the regulars.
-- Chat: emotes, saved quick texts you can edit, and typed messages; QR code in the lobby to join.
+- House rules: Sudden Death, Toxic, Big Decks, Memory, Poker Faces (no tells, no talk), Abilities.
+- Computer challenge: "Their own" (each character has a default level, set in `PERSONAS` in `js/ai.js`) or one level for the whole table: Easy, Normal, Hard, Expert (`LEVELS` in the same file). On Hard and Expert a set card is final.
+- Trophies unlock card backs, tables, cups and hats. Beat a regular one on one and you win their hat; friends see it on you online.
+- Tutorial, best-of-3 matches, turn timer, Card Gallery with your own stats, emotes, saved quick texts and typed chat.
 - Comfort settings: reduced motion, large text, buttons on the left, colorblind marks.
-- About screen and `privacy.html` (privacy policy for the app stores).
-- Works offline once loaded (no CDN files). Add it to your Home Screen to play full screen.
-- Keeps the screen awake, no double-tap zoom, no text selection.
+- Works offline once loaded. Add it to your Home Screen to play full screen, upright or sideways. Keeps the screen awake, no double-tap zoom, no text selection.
 
 ## Files
 - `index.html`, `css/style.css`: the page
+- `js/main.js`: the table, animations, menus, online play
 - `js/engine.js`: the rules (deck counts and limits are in `RULES` at the top)
-- `js/ai.js`: the computer players (characters are in `PERSONAS`)
-- `js/trophies.js`: trophies and unlockable looks
+- `js/ai.js`: how the computer players think (characters are in `PERSONAS`)
+- `js/tells.js`: how each character gives themself away, how honest they are, what they say, and your notebook
+- `js/portraits.js`: every face, expression and hat, drawn in code
+- `js/board.js`: the health board and the seats around the table
+- `js/title.js`: the title screen and the Chalice tally
+- `js/sound.js`: every sound and the three tavern tunes, made on the spot (no audio files)
 - `js/fx.js`: particles, flashes and shake
+- `js/trophies.js`, `js/ladder.js`: unlocks and the Tavern Ladder
 - `js/net.js`: peer-to-peer play (PeerJS, bundled in `vendor/`)
-- `js/system.js`: settings, sound, wake lock, zoom guards, offline
-- `js/main.js`: the table, animations, menus
-- `sw.js`: offline cache. Bump `VERSION` with each release.
+- `js/system.js`: settings, buzzes, wake lock, zoom guards, offline
+- `img/cards`, `img/cups`: the cards; `img/big`: the same paintings full size for close-ups; `img/drinks`: each cup on its own
+- `fonts/caprasimo.woff2`: Caprasimo, SIL Open Font License (`fonts/OFL.txt`)
+- `sw.js`: offline cache. Bump `VERSION` with each release (and `VERSION` in `js/main.js`).
 
 Test two players on one device: open the page twice with `?net=local`.
 

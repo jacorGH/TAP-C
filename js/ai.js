@@ -1,6 +1,7 @@
 // Computer opponent. It only uses what a real player would know:
 // its own hand, the cards it placed, both health trackers and the face-up discards.
-import { RULES, CARD_TYPES, ABILITIES, effectOfCards, chooserOf, alive, teamOf } from './engine.js';
+import { RULES, CARD_TYPES, ABILITIES, effectOfCards, chooserOf, alive, teamOf, isBad } from './engine.js';
+import { TALKERS } from './tells.js';
 
 const pick = (w) => { let r = Math.random() * w.reduce((a, b) => a + b[1], 0); for (const [k, v] of w) { if ((r -= v) <= 0) return k; } return w[w.length - 1][0]; };
 
@@ -25,6 +26,7 @@ function remember(s) {
   for (const e of s.events) {
     if (e.kind !== 'round' || e.seq <= m.seq) continue;
     m.seq = e.seq;
+    if (e.talk && e.talk.truth != null) { const w = (m.talk || (m.talk = {}))[e.talk.seat] || (m.talk[e.talk.seat] = { t: 0, f: 0 }); e.talk.truth ? w.t++ : w.f++; }
     for (const r of e.results) r.cards.forEach((c, owner) => {
       if (!c) return;
       const by = m.by[owner] || (m.by[owner] = { n: 0 }); by[c.t] = (by[c.t] || 0) + 1; by.n++;
@@ -35,8 +37,16 @@ function remember(s) {
   return m;
 }
 
+// How far a computer trusts what a player says about a cup: the chance it's true, from their record so far.
+// Easy believes anything. The better they play, the faster they learn, and a known liar gets read backwards.
+export function trustOf(s, seat, lv = LV) {
+  if (!lv.count) return .85;
+  const w = lv.model ? 1.4 : lv.cunning ? 1.1 : .8, r = (s._mem && s._mem.talk && s._mem.talk[seat]) || { t: 0, f: 0 };
+  return Math.max(.12, Math.min(.92, (r.t * w + 3.2) / ((r.t + r.f) * w + 5.4)));
+}
+
 // Odds of what a hidden card from `seat` might be (cupName: which cup it's in, for Expert's habit model).
-function unknownOdds(s, seat, cupName) {
+function unknownOdds(s, seat, cupName, cup) {
   const R = s.rules || RULES;
   const full = R.DECK;
   const left = { ...full };
@@ -49,6 +59,8 @@ function unknownOdds(s, seat, cupName) {
     const ratio = (tbl, t) => (tbl && tbl.n >= 6 ? Math.max(0.3, Math.min(3, Math.pow(((tbl[t] || 0) + 1) / (tbl.n * full[t] / tot0 + 1), 0.6))) : 1);
     odds = odds.map(([t, w]) => [t, w * ratio(cu, t)]);
   }
+  const T = s.talk;
+  if (T && T.seat === seat && T.cup === cup && s.phase !== 'setting') { const h = trustOf(s, seat); odds = odds.map(([t, w]) => [t, w * (isBad(t) === (T.say === 'bad') ? h : 1 - h)]); }
   const tot = odds.reduce((a, x) => a + x[1], 0) || 1;
   return odds.map(([t, w]) => [t, w / tot]).filter(x => x[1] > 0);
 }
@@ -72,9 +84,9 @@ function cupValue(s, me, i, drinker, willTick) {
   if (!unknown.length) return val(known);
   let ev = 0;
   const cn = s.cupNames ? s.cupNames[i] : i;
-  const o1 = unknownOdds(s, unknown[0], cn);
+  const o1 = unknownOdds(s, unknown[0], cn, i);
   if (unknown.length === 1) { for (const [t, pr] of o1) ev += pr * val([...known, { t, owner: unknown[0] }]); return ev; }
-  const o2 = unknownOdds(s, unknown[1], cn);
+  const o2 = unknownOdds(s, unknown[1], cn, i);
   for (const [t, pr] of o1) for (const [u, pu] of o2) ev += pr * pu * val([...known, { t, owner: unknown[0] }, { t: u, owner: unknown[1] }]);
   return ev;
 }
@@ -83,33 +95,33 @@ function cupValue(s, me, i, drinker, willTick) {
 // The computer characters. w = how much they like placing each card; noise = how sloppy their choices are.
 export const PERSONAS = {
   barnaby: {
-    name: 'Barnaby', title: 'the Barkeep', cup: 'wooden', ability: 'taster', level: 'easy', w: {},
+    name: 'Barnaby', short: 'Barnaby', title: 'the Barkeep', cup: 'wooden', ability: 'taster', level: 'easy', w: {},
     blurb: 'Pours a fair drink. Mostly.',
     quips: { hi: ['Welcome in! First round is on me.'], youHurt: ['Drink up!', 'House special.', 'Should have dumped that one.'], meHurt: ['Ouch! Who mixed this?', 'Well played.'], meGood: ['Ahh, refreshing.'], win: ['Good game! Same time tomorrow?'], lose: ['Well played. Drinks are on me.'] },
   },
   aldous: {
-    name: 'Brother Aldous', title: 'the Gentle', cup: 'sake', ability: 'monk', level: 'normal', w: { heal: 3.5, purify: 3, antidote: 2.5, acid: 1, poison: 1, placebo: 2.5 },
+    name: 'Brother Aldous', short: 'Aldous', title: 'the Gentle', cup: 'sake', ability: 'monk', level: 'normal', w: { heal: 3.5, purify: 3, antidote: 2.5, acid: 1, poison: 1, placebo: 2.5 },
     blurb: 'Kind and forgiving. Loves Heal and Purify.',
     quips: { hi: ['Peace be with you, friend.'], youHurt: ['Oh dear. I am so sorry.', 'Forgive me.'], meHurt: ['A lesson in humility.', 'Bless you anyway.'], meGood: ['A gift!'], win: ['A fair contest. Bless you.'], lose: ['Well earned, friend.'] },
   },
   magnus: {
-    name: 'Mad Magnus', title: 'the Reckless', cup: 'mojito', ability: 'brute', level: 'hard', w: { acid: 8, poison: 2, placebo: 1.5, purify: 0.6, heal: 0.8, antidote: 0.5 },
+    name: 'Mad Magnus', short: 'Magnus', title: 'the Reckless', cup: 'mojito', ability: 'brute', level: 'hard', w: { acid: 8, poison: 2, placebo: 1.5, purify: 0.6, heal: 0.8, antidote: 0.5 },
     blurb: 'Throws Acid at everything. Thinks later.',
     quips: { hi: ['ACID FOR EVERYONE!'], youHurt: ['HA! Sizzle!', 'Burns, does it?'], meHurt: ['Worth it!', 'GAH!'], meGood: ['More!'], win: ['MAGNUS WINS!'], lose: ['Again! AGAIN!'] },
   },
   nightshade: {
-    name: 'Lady Nightshade', title: 'the Poisoner', cup: 'martini', ability: 'poisoner', level: 'hard', w: { poison: 7, acid: 2.5, placebo: 2, purify: 1, heal: 0.8 },
+    name: 'Lady Nightshade', short: 'Nightshade', title: 'the Poisoner', cup: 'martini', ability: 'poisoner', level: 'hard', w: { poison: 7, acid: 2.5, placebo: 2, purify: 1, heal: 0.8 },
     blurb: 'Poison is her love language. Plays sharp.',
     quips: { hi: ['Shall we have a drink, darling?'], youHurt: ['Mmm. Savor it.', 'You look a little pale.'], meHurt: ['How rude.', 'Clever. For now.'], meGood: ['Delicious.'], win: ['Sweet dreams, darling.'], lose: ['Impressive. I hate it.'] },
   },
   hazel: {
-    name: 'Mother Hazel', title: 'the Herbalist', cup: 'sake', ability: 'alchemist', level: 'normal', w: { antidote: 2.5, heal: 2, poison: 3, placebo: 2.4 },
+    name: 'Mother Hazel', short: 'Hazel', title: 'the Herbalist', cup: 'sake', ability: 'alchemist', level: 'normal', w: { antidote: 2.5, heal: 2, poison: 3, placebo: 2.4 },
     blurb: 'Knows every herb. Cures herself, poisons you.',
     quips: { hi: ['Sit, dearie. Have some tea.'], youHurt: ['Bitter herbs, dearie.', 'Should have asked first.'], meHurt: ['Ooh, nasty brew.', 'Hm. Well done.'], meGood: ['Lovely.'], win: ['Off you go, dearie.'], lose: ['Clever thing, aren\u2019t you.'] },
   },
   keeper: {
-    name: 'The Chalice Keeper', title: '', cup: 'chalice', ability: 'trickster', level: 'expert', minLevel: 'hard', chalice: true, locked: true, w: { poison: 4, acid: 3.5, placebo: 2 },
-    blurb: 'Beat the other four to unlock. They always poison the Chalice.',
+    name: 'The Chalice Keeper', short: 'Keeper', title: '', cup: 'chalice', ability: 'trickster', level: 'expert', minLevel: 'hard', chalice: true, locked: true, w: { poison: 4, acid: 3.5, placebo: 2 },
+    blurb: 'Beat Barnaby, Aldous, Magnus and Nightshade to meet him.',
     quips: { hi: ['The Chalice awaits.'], youHurt: ['They always poison the Chalice.', 'As foretold.'], meHurt: ['Interesting.'], meGood: ['The Chalice provides.'], win: ['The Chalice remains mine.'], lose: ['The Chalice… is yours.'] },
   },
 };
@@ -142,7 +154,10 @@ export function aiNextAction(s, me, persona = 'barnaby', level) {
       if (partner >= 0 && !s.seats[partner].out && heal && s.seats[partner].hp <= 2) return { type: 'gift', card: heal.id };
     }
     const open = s.cups.map((c, i) => c.slots[me] ? -1 : i).filter(i => i >= 0);
-    if (!open.length || !p.hand.length) return { type: 'doneSetting' };
+    if (!open.length || !p.hand.length) {
+      const say = planTalk(s, me, P);
+      return say && !s.talk ? { type: 'talk', ...say } : { type: 'doneSetting' };
+    }
     // The Chalice Keeper always fills the Chalice first, with Poison when it can
     const ch = s.cupNames.indexOf('chalice');
     if (P.chalice && open.includes(ch)) {
@@ -208,6 +223,23 @@ export function aiNextAction(s, me, persona = 'barnaby', level) {
   }
   if (s.phase === 'trick' && s.trickster === me) return { type: 'trick', with: LV.cunning || Math.random() < 0.5 ? planTrick(s, me) : null };
   return null;
+}
+
+// Say something about one cup? Decided once a turn. Honest characters tell you what's in it; a liar picks the lie that pays.
+function planTalk(s, me, P) {
+  if ((s.rules || RULES).NO_TALK || s.tutorial) return null;
+  if (s._aiSay && s._aiSay.turn === s.turn && s._aiSay.me === me) return s._aiSay.say;
+  const id = Object.keys(PERSONAS).find(k => PERSONAS[k] === P), T = TALKERS[id];
+  let say = null;
+  if (T && Math.random() < T.talk) {
+    const mine = s.cups.map((c, i) => (c.slots[me] ? { i, bad: isBad(c.slots[me].t) } : null)).filter(Boolean);
+    const lie = Math.random() >= T.honest;
+    const want = lie ? Math.random() < .7 : Math.random() < .5;   // which kind of cup to talk about: a bad one?
+    const from = mine.filter(x => x.bad === want), x = pick((from.length ? from : mine).map(m => [m, 1]));
+    if (x) say = { cup: x.i, say: x.bad !== lie ? 'bad' : 'safe' };
+  }
+  s._aiSay = { turn: s.turn, me, say };
+  return say;
 }
 
 function planFate(s, me, noise) {

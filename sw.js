@@ -1,12 +1,15 @@
 // Offline cache. Bump VERSION with every release so phones pick up the new files.
-const VERSION = 'tapc-v1.7.1';
+const VERSION = 'tapc-v2.0.0';
 const FILES = [
-  './', 'index.html', 'manifest.webmanifest', 'css/style.css',
-  'js/main.js', 'js/fx.js', 'js/trophies.js', 'js/engine.js', 'js/ai.js', 'js/net.js', 'js/system.js', 'js/portraits.js', 'js/ladder.js', 'vendor/peerjs.min.js', 'vendor/qrcode.js', 'privacy.html',
-  'img/table.jpg', 'img/back.webp', 'img/drop.webp', 'img/health.webp', 'img/clip-health.png', 'img/clip-poison.png',
-  'img/cards/acid.webp', 'img/cards/poison.webp', 'img/cards/antidote.webp', 'img/cards/heal.webp', 'img/cards/purify.webp', 'img/cards/placebo.webp',
-  'img/cups/martini.webp', 'img/cups/mojito.webp', 'img/cups/chalice.webp', 'img/cups/sake.webp', 'img/cups/wooden.webp',
-  'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
+  './', 'index.html', 'manifest.webmanifest', 'privacy.html', 'css/style.css', 'fonts/caprasimo.woff2', 'js/ai.js', 'js/board.js', 'js/engine.js',
+  'js/fx.js', 'js/ladder.js', 'js/main.js', 'js/net.js', 'js/portraits.js', 'js/sound.js', 'js/system.js', 'js/tells.js', 'js/title.js',
+  'js/trophies.js', 'vendor/peerjs.min.js', 'vendor/qrcode.js', 'img/back.webp', 'img/big/acid.webp', 'img/big/antidote.webp', 'img/big/chalice.webp',
+  'img/big/heal.webp', 'img/big/martini.webp', 'img/big/mojito.webp', 'img/big/placebo.webp', 'img/big/poison.webp', 'img/big/purify.webp',
+  'img/big/sake.webp', 'img/big/wooden.webp', 'img/board.webp', 'img/cards/acid.webp', 'img/cards/antidote.webp', 'img/cards/heal.webp',
+  'img/cards/placebo.webp', 'img/cards/poison.webp', 'img/cards/purify.webp', 'img/cups/chalice.webp', 'img/cups/martini.webp', 'img/cups/mojito.webp',
+  'img/cups/sake.webp', 'img/cups/wooden.webp', 'img/drinks/chalice.webp', 'img/drinks/martini.webp', 'img/drinks/mojito.webp', 'img/drinks/sake.webp',
+  'img/drinks/wooden.webp', 'img/table-tall.webp', 'img/table.webp', 'img/wood.webp', 'icons/icon-192.png', 'icons/icon-512.png',
+  'icons/apple-touch-icon.png',
 ];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
